@@ -1,0 +1,6 @@
+.DS_Store
+.env
+coverage.out
+dist/
+/deye-exporter
+.claude/settings.local.json

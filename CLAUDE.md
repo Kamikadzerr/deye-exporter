@@ -1,0 +1,118 @@
+# CLAUDE.md
+
+Prometheus exporter for Deye hybrid inverters (single-phase and three-phase) reached over a Solarman V5 logger (TCP 8899). Module `deye-exporter`, Go 1.26. The VictoriaMetrics + Grafana stack and dashboards that consume it live in a separate deployment repository.
+
+Read `README.md` for user-facing behavior, the full flag/env table, and published image tags. This file covers what isn't obvious from reading the code.
+
+## Build and test
+
+Without a local Go toolchain, run it through Docker:
+
+```sh
+docker run --rm -v "$PWD":/src -w /src -v deye-gomod:/go/pkg/mod golang:1.26.5-bookworm \
+  sh -c 'go vet ./... && go test -race ./...'
+```
+
+The named `deye-gomod` volume keeps the module cache between runs. Use `golang:1.26.5-alpine` only for non-race builds — `-race` needs glibc.
+
+Container build: `docker build -t deye-exporter:local .` (BuildKit, cross-compiles static binary into `scratch`).
+
+## CI and published images
+
+`.github/workflows/ci.yml` has two jobs. `test` runs `go vet` and `go test -race` on every pull request and push. `image` needs `test`, builds linux/amd64 + linux/arm64, and pushes to Docker Hub `kamikadzerr/deye-exporter` only on a push to `main` (`latest`, `sha-<short>`) or a `v*` tag (the tag name, `sha-<short>`). Pull requests build but never push. Docker Hub credentials are the repo's Actions secrets `DOCKERHUB_USERNAME` and `DOCKERHUB_TOKEN`; nothing else uses them.
+
+A merge to `main` moves `latest` on a public image that the deployment pulls, so treat a merge as a release. The `VERSION` build arg is the tag name or `sha-<short>`, and surfaces in `deye_exporter_build_info`.
+
+The Dockerfile cross-compiles on `$BUILDPLATFORM` and its final stage is `scratch` + `COPY`, so the multi-arch build needs no QEMU. Keep it that way: a `RUN` in the final stage would need emulation on the arm64 leg.
+
+## Architecture
+
+Four packages, one direction of dependency: `cmd/deye-exporter` → `internal/{config,deye,exporter}`; `exporter` imports `deye`; `deye` and `config` import nothing local.
+
+- `internal/deye/profile.go` — `Profile` binds a catalog to its register blocks and the device-type values it decodes, plus `Identity`/`ResolveProfile` for auto-detection.
+- `internal/deye/catalog.go` — types, helpers, and the 84-metric `SinglePhase` profile.
+- `internal/deye/catalog_three_phase.go` — the 70-metric `ThreePhaseHV` profile.
+- `internal/deye/client.go` — `SnapshotClient` reads the profile's blocks in ≤100-register chunks over `github.com/snowirbis/solarman`.
+- `internal/deye/decoder.go` — pure register-map → `map[string]float64`.
+- `internal/deye/discovery.go` — scrapes `cover_mid` out of `http://<host>/status.html` when no logger serial is configured.
+- `internal/exporter/` — buffering, aggregation, Prometheus registration, HTTP handlers.
+
+### Phase and PV string are labels, not name suffixes
+
+`deye_grid_voltage{phase="l1"}`, `deye_pv_power{string="1"}` — one metric name, several
+series. That is what lets a single dashboard panel render two phases on a split-phase unit
+and three on a three-phase one without profile-specific queries. Consequences:
+
+- `Metric.SeriesKey()` (not `Metric.Name`) keys every map in `internal/exporter` and the
+  result of `DecodeAll`. Name alone is no longer unique.
+- Every metric sharing a `Name` must declare identical label keys, or Prometheus panics at
+  registration. `TestMetricsSharingANameShareLabelKeys` catches it first.
+- `phase` is `l1`/`l2`/`l3`, or `combined` where one register covers the whole output
+  (single-phase `deye_load_voltage`). Do not invent new phase spellings — the dashboards
+  legend on `{{phase}}` and a fourth value would silently look like a new phase.
+
+### A wrong profile is silent, so it is checked
+
+Register windows overlap between Deye models: point the single-phase profile at a
+three-phase unit and every read succeeds, because it lands in that unit's *settings*
+region. Nothing in the poll path can notice — `deye_up` stays 1, `/-/ready` stays 200, and
+the exporter publishes a 10 Hz grid and a −100 °C battery with total confidence. The
+all-or-nothing snapshot rule only catches *missing* registers, never wrong-meaning ones.
+
+`main` reads the identity block once at startup (`ReadIdentityRegisters`) and calls
+`ResolveProfile`, which either selects a profile from register `0x0000` (`-profile auto`,
+the default) or verifies the one you named. Either way a mismatch is fatal. Do not make
+this check optional, non-fatal, or lazy — it is the only thing separating a
+misconfiguration from a plausible fiction.
+
+Only `0x0000` means the same thing on every model. The rest of the identity block
+(`0x000B`-`0x0017`: rated power, phases, MPPTs, firmware) carries the three-phase family's
+layout; the single-phase units answer those registers with values that fit no layout at all
+(`0x0016` reads `0x1A08` there, decoding as 8 phases and 10 MPPTs). Hence
+`Profile.ExtendedIdentity` gates them and `Profile.Identity` range-checks whatever survives.
+A register that answers but means something else is more dangerous than one that does not
+answer, because it looks like data.
+
+Scales differ between the low- and high-voltage three-phase variants (battery voltage
+×0.01 vs ×0.1, battery and per-string PV power ×1 vs ×10). Both are self-consistent under
+V×I≈P, so arithmetic cannot tell them apart; only `0x0000` can. `ThreePhaseHV` deliberately
+deviates from the upstream community definition in two places, both verified against real
+hardware: the three temperatures need the `1000` offset (upstream omits it, putting a warm
+heatsink at 146 °C). The signed three-phase battery current and power registers already
+use the same "negative means charging" convention as the single-phase profile and must
+not be negated; live PV/load balance and SOC direction verify that sign.
+
+### Read-only is an invariant
+
+No Modbus write path exists anywhere, deliberately. Do not add register writes, a control API, or a "set" endpoint without an explicit request — the exporter's safety story and the licensing note in the README (protocol behavior was studied, not copied, from GPL sources) both depend on it.
+
+### Poll and publish are decoupled
+
+`RunPoller` polls on a ticker and only appends into an in-memory ring buffer. Gauge values are computed and set in `Publish()`, which runs **on each `/metrics` scrape** (`internal/exporter/http.go:19`). Changing a gauge's value from anywhere else breaks that contract.
+
+### All-or-nothing snapshots
+
+`readAll` discards the entire snapshot if any block errors *or* returns fewer registers than requested; `DecodeAll` fails the whole snapshot if any single metric's register is missing. There is no partial publish. A newly added metric whose register the device doesn't answer will silently kill every metric.
+
+### The three timing knobs are coupled
+
+`capacity = ceil(ValidationDelay / PollInterval)` — a gauge publishes nothing until its buffer is full, so metrics take roughly `ValidationDelay` to appear after start. Two independent expiries then apply: buffer state is dropped at `2 * ValidationDelay`, `lastUpdate` state at `MetricExpiration`. `Config.Validate` enforces `ValidationDelay >= PollInterval` and `MetricExpiration > 2 * ValidationDelay`; keep those invariants if you touch the timing code.
+
+`Aggregation` decides which value is published: `Average` over the buffer for instantaneous electrical readings, `Latest` for energy counters, alerts, and time-of-use settings.
+
+## Conventions
+
+- **Adding or changing a metric** means three coordinated edits in the profile you are touching: the entry in its catalog file, an address inside one of that profile's `RegisterBlocks` (`catalog_test.go` fails otherwise), and its pinned count in `catalog_test.go` (84 single-phase, 70 three-phase). Adding a labelled series also means matching label keys across every metric of that name.
+- Register addresses are always hex-literal and 4-wide: `0x00BA`.
+- Identifiers are spelled out, not abbreviated — `response`, `registers`, `definition`, `discoveryCancel`. Single letters appear only as method receivers. Match this; it is consistent across the whole codebase.
+- Tests are stdlib-only table/fake style. No testify, no mocking framework. Inject a clock via `newWithClock` and a transport via `NewSnapshotClientWithReader`.
+- Errors wrap with `%w` and a lowercase verb-phrase prefix (`"read complete inverter snapshot after %d attempt(s): %w"`).
+- Every config flag has a matching `DEYE_*` env var wired as the flag's *default*, so flags win over env. New options must follow that pattern and be validated in `Config.Validate`.
+
+## Gotchas
+
+- Never commit real device addresses, logger serials, site names, or credentials. This repository is public. Tests use the TEST-NET range (`192.0.2.0/24`) and obviously fake values.
+- Metric names, label keys, and label values (`phase`, `string`) are a contract with the dashboards in the deployment repository. Renaming one does not fail anything here; the matching panels just go empty there. Change them only together with the dashboards.
+- `.dockerignore` excludes `*.md`, so docs are not in the build context.
+- `/-/healthy` only reports the process is alive. `/-/ready` is gated on data *staleness*, not on the last poll's outcome — one failed poll over fresh data keeps it 200. `deye_up` is the instantaneous signal; do not re-couple the two.
+- `deye_total_energy_bought` is 32-bit across `0x004E` and `0x0050`, skipping `0x004F` (grid frequency) between its halves. Non-contiguous register pairs are legal here; `catalog_test.go` pins this one.
