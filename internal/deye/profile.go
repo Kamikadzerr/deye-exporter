@@ -19,8 +19,6 @@ const (
 	deviceTypeRegister  = 0x0000
 	identityBlockStart  = 0x0000
 	identityBlockEnd    = 0x0017
-	ratedPowerLowReg    = 0x0014
-	ratedPowerHighReg   = 0x0015
 	phaseAndMPPTReg     = 0x0016
 	controlBoardFirmReg = 0x000D
 	commBoardFirmReg    = 0x0011
@@ -48,14 +46,63 @@ type Profile struct {
 	// DeviceTypes are the values of register 0x0000 this catalog decodes correctly.
 	DeviceTypes []uint16
 	// ExtendedIdentity reports whether registers 0x000B-0x0017 carry the documented
-	// rated-power / phase / MPPT / firmware layout. Confirmed on three-phase hardware.
-	// Single-phase units answer the same registers with values that do not fit that
-	// layout at all (0x0016 reads 0x1A08 there, which would decode as 8 phases and 10
-	// MPPTs), so those fields are only trusted where a profile claims them.
+	// phase / MPPT / firmware layout. Confirmed on three-phase hardware. Single-phase
+	// units answer the same registers with values that do not fit that layout at all
+	// (0x0016 reads 0x1A08 there, which would decode as 8 phases and 10 MPPTs), so those
+	// fields are only trusted where a profile claims them.
 	ExtendedIdentity bool
-	Metrics          []Metric
+	// RatedPowerRegisters locate the rated power in the identity block as {low word,
+	// high word} of a 32-bit value in 0.1 W. Families keep it in different places, so
+	// each profile names its own; nil means the location is unknown.
+	RatedPowerRegisters []int
+	// MinRatedPowerW and MaxRatedPowerW bound, as the half-open range [min, max), the
+	// ratings whose register scaling this catalog matches. Zero means unbounded. They
+	// choose between profiles that share a device type, and reject a forced profile on
+	// hardware it would misread.
+	MinRatedPowerW float64
+	MaxRatedPowerW float64
+	Metrics        []Metric
 	// RegisterBlocks are inclusive [start, end] ranges read to build one snapshot.
 	RegisterBlocks [][2]int
+}
+
+// RatedPowerW reads the inverter's rating from this profile's rating registers. It
+// reports false when the location is unknown or the value is physically implausible,
+// because a register that answers but means something else looks like data.
+func (p Profile) RatedPowerW(registers map[int]uint16) (float64, bool) {
+	if len(p.RatedPowerRegisters) != 2 {
+		return 0, false
+	}
+	raw := uint32(registers[p.RatedPowerRegisters[0]]) | uint32(registers[p.RatedPowerRegisters[1]])<<16
+	rated := float64(int32(raw)) * 0.1
+	if rated < 500 || rated > 200_000 {
+		return 0, false
+	}
+	return rated, true
+}
+
+// FitsRating reports whether a rating falls inside this profile's [min, max) range.
+func (p Profile) FitsRating(ratedPowerW float64) bool {
+	if p.MinRatedPowerW > 0 && ratedPowerW < p.MinRatedPowerW {
+		return false
+	}
+	if p.MaxRatedPowerW > 0 && ratedPowerW >= p.MaxRatedPowerW {
+		return false
+	}
+	return true
+}
+
+func (p Profile) describeRatingRange() string {
+	switch {
+	case p.MinRatedPowerW > 0 && p.MaxRatedPowerW > 0:
+		return fmt.Sprintf("%.0f W up to %.0f W", p.MinRatedPowerW, p.MaxRatedPowerW)
+	case p.MinRatedPowerW > 0:
+		return fmt.Sprintf("%.0f W and above", p.MinRatedPowerW)
+	case p.MaxRatedPowerW > 0:
+		return fmt.Sprintf("below %.0f W", p.MaxRatedPowerW)
+	default:
+		return "any rating"
+	}
 }
 
 // Accepts reports whether this profile claims the given device-type register value.
@@ -76,14 +123,13 @@ func (p Profile) Identity(registers map[int]uint16) Identity {
 		DeviceType:  registers[deviceTypeRegister],
 		DeviceClass: DescribeDeviceType(registers[deviceTypeRegister]),
 	}
+	if rated, ok := p.RatedPowerW(registers); ok {
+		identity.RatedPowerW = rated
+	}
 	if !p.ExtendedIdentity {
 		return identity
 	}
 
-	rated := float64(int32(uint32(registers[ratedPowerLowReg])|uint32(registers[ratedPowerHighReg])<<16)) * 0.1
-	if rated >= 500 && rated <= 200_000 {
-		identity.RatedPowerW = rated
-	}
 	if phases := int(registers[phaseAndMPPTReg] & 0x000F); phases >= 1 && phases <= 3 {
 		identity.Phases = phases
 	}
@@ -100,8 +146,9 @@ func (p Profile) Identity(registers map[int]uint16) Identity {
 }
 
 var profiles = map[string]Profile{
-	SinglePhase.Name:  SinglePhase,
-	ThreePhaseHV.Name: ThreePhaseHV,
+	SinglePhase.Name:        SinglePhase,
+	SinglePhase12To16K.Name: SinglePhase12To16K,
+	ThreePhaseHV.Name:       ThreePhaseHV,
 }
 
 // ProfileByName resolves a configured profile name. AutoProfile is not a profile and is
@@ -125,26 +172,45 @@ func ProfileNames() []string {
 	return names
 }
 
-// ProfileForDeviceType finds the profile that decodes a given inverter class.
-func ProfileForDeviceType(deviceType uint16) (Profile, bool) {
+// profilesForDeviceType lists, in name order, every profile that claims an inverter class.
+func profilesForDeviceType(deviceType uint16) []Profile {
+	var matching []Profile
 	for _, name := range ProfileNames() {
 		if profile := profiles[name]; profile.Accepts(deviceType) {
-			return profile, true
+			matching = append(matching, profile)
 		}
 	}
-	return Profile{}, false
+	return matching
 }
 
-// ResolveProfile turns a requested profile name plus the inverter's device type into the
-// profile to use. AutoProfile selects by hardware; any other name is honoured but still
-// checked, so an explicit override cannot silently decode the wrong machine.
-func ResolveProfile(requested string, deviceType uint16) (Profile, error) {
+// ResolveProfile turns a requested profile name plus the inverter's identity block into
+// the profile to use. AutoProfile selects by hardware: the device type, and where several
+// profiles share it, the rating. Any other name is honoured but still checked against
+// both, so an explicit override cannot silently decode the wrong machine.
+func ResolveProfile(requested string, identityRegisters map[int]uint16) (Profile, error) {
+	deviceType := identityRegisters[deviceTypeRegister]
 	if requested == AutoProfile {
-		profile, ok := ProfileForDeviceType(deviceType)
-		if !ok {
+		candidates := profilesForDeviceType(deviceType)
+		switch len(candidates) {
+		case 0:
 			return Profile{}, ErrUnsupportedDevice{DeviceType: deviceType}
+		case 1:
+			return candidates[0], nil
 		}
-		return profile, nil
+		// Profiles sharing a device type differ only in register scaling, and the rating
+		// decides between them. An unreadable rating falls back to the profile without a
+		// lower bound, the historical default, rather than guessing.
+		for _, candidate := range candidates {
+			if rated, ok := candidate.RatedPowerW(identityRegisters); ok && candidate.FitsRating(rated) {
+				return candidate, nil
+			}
+		}
+		for _, candidate := range candidates {
+			if candidate.MinRatedPowerW == 0 {
+				return candidate, nil
+			}
+		}
+		return Profile{}, ErrUnsupportedDevice{DeviceType: deviceType}
 	}
 	profile, err := ProfileByName(requested)
 	if err != nil {
@@ -152,6 +218,9 @@ func ResolveProfile(requested string, deviceType uint16) (Profile, error) {
 	}
 	if !profile.Accepts(deviceType) {
 		return Profile{}, ErrProfileMismatch{Profile: profile.Name, DeviceType: deviceType}
+	}
+	if rated, ok := profile.RatedPowerW(identityRegisters); ok && !profile.FitsRating(rated) {
+		return Profile{}, ErrRatingMismatch{Profile: profile.Name, RatedPowerW: rated, Covers: profile.describeRatingRange()}
 	}
 	return profile, nil
 }
@@ -196,6 +265,22 @@ func (e ErrProfileMismatch) Error() string {
 		"inverter reports device type 0x%04X (%s), which profile %q does not decode; "+
 			"every metric would be silently wrong. Select a matching -profile",
 		e.DeviceType, DescribeDeviceType(e.DeviceType), e.Profile,
+	)
+}
+
+// ErrRatingMismatch reports that an explicitly requested profile fits the device type but
+// not the inverter's rating, so it would read the right registers at the wrong scale.
+type ErrRatingMismatch struct {
+	Profile     string
+	RatedPowerW float64
+	Covers      string
+}
+
+func (e ErrRatingMismatch) Error() string {
+	return fmt.Sprintf(
+		"inverter is rated %.0f W, but profile %q covers %s; its power and current "+
+			"registers would be read at the wrong scale. Use -profile %s or a matching profile",
+		e.RatedPowerW, e.Profile, e.Covers, AutoProfile,
 	)
 }
 

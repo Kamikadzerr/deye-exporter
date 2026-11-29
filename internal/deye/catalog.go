@@ -91,17 +91,36 @@ func maskedLatest(name, help string, register uint16) Metric {
 	return Metric{Name: name, Help: help, Rule: RuleUnsigned16, Scale: 1, Registers: []uint16{register}, Mask: 1, Aggregation: Latest}
 }
 
+// The single-phase family keeps its rated power at 0x0010 (low word) and 0x0011 (high
+// word) in 0.1 W, not at the three-phase 0x0014/0x0015. Verified on an 8 kW SG04LP1
+// (0x3880, 0x0001) and a 16 kW unit (0x7100, 0x0002).
+const (
+	singlePhaseRatedPowerLowReg  = 0x0010
+	singlePhaseRatedPowerHighReg = 0x0011
+	// singlePhaseLargeRatingW splits the two single-phase scalings. Units at or above it
+	// are taken to report grid, CT and load power in 10 W and battery current in 0.1 A
+	// (see SinglePhase12To16K). Only the ends are measured: an 8 kW SG04LP1 at the small
+	// scale and a 16 kW unit at the large one. 12 kW itself is inferred from Deye
+	// documenting the 12, 14 and 16 kW SG01LP1 units as one family. Move it if a unit in
+	// between proves otherwise; V*I against grid power settles it.
+	singlePhaseLargeRatingW = 12000
+)
+
 // SinglePhase is the low-voltage single-phase hybrid map used by the SUN-*-SG04LP1
-// family. It is the historical default.
+// family. It is the historical default, and the fallback when a single-phase unit's
+// rating cannot be read.
 var SinglePhase = Profile{
 	Name:        "single-phase",
-	Description: "low-voltage single-phase hybrid (SUN-*-SG04LP1 family)",
+	Description: "low-voltage single-phase hybrid below 12 kW (SUN-*-SG04LP1 family)",
 	DeviceTypes: []uint16{0x0003, 0x0300},
-	// Registers 0x000B-0x0017 answer on this hardware but do not carry the rated-power /
-	// phase / MPPT layout the three-phase family uses: 0x0016 reads 0x1A08 here, which
-	// would decode as 8 phases and 10 MPPTs. Verified against a live SG04LP1.
-	ExtendedIdentity: false,
-	Metrics:          singlePhaseMetrics,
+	// Registers 0x000B-0x0017 answer on this hardware but do not carry the phase / MPPT /
+	// firmware layout the three-phase family uses: 0x0016 reads 0x1A08 here, which would
+	// decode as 8 phases and 10 MPPTs. Verified against a live SG04LP1. Only the rating,
+	// which this family keeps at 0x0010/0x0011, is read.
+	ExtendedIdentity:    false,
+	RatedPowerRegisters: []int{singlePhaseRatedPowerLowReg, singlePhaseRatedPowerHighReg},
+	MaxRatedPowerW:      singlePhaseLargeRatingW,
+	Metrics:             singlePhaseMetrics,
 	RegisterBlocks: [][2]int{
 		{0x003F, 0x0070},
 		{0x0096, 0x00F9},

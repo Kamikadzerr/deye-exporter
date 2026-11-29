@@ -26,6 +26,22 @@ func (r *identityReader) Read(start, count int) (map[int]uint16, error) {
 
 func (r *identityReader) Close() error { return nil }
 
+// identityFor builds an identity block that a profile should be auto-selected for: its
+// device type plus, where the profile is bounded by rating, a rating inside its range.
+func identityFor(profile Profile, deviceType uint16) map[int]uint16 {
+	registers := map[int]uint16{deviceTypeRegister: deviceType}
+	if len(profile.RatedPowerRegisters) == 2 {
+		rated := profile.MinRatedPowerW
+		if rated == 0 {
+			rated = 8000
+		}
+		raw := uint32(rated * 10)
+		registers[profile.RatedPowerRegisters[0]] = uint16(raw)
+		registers[profile.RatedPowerRegisters[1]] = uint16(raw >> 16)
+	}
+	return registers
+}
+
 func TestResolveProfileAutoSelectsByDeviceType(t *testing.T) {
 	for _, name := range ProfileNames() {
 		want, err := ProfileByName(name)
@@ -33,7 +49,7 @@ func TestResolveProfileAutoSelectsByDeviceType(t *testing.T) {
 			t.Fatalf("ProfileByName(%q) error = %v", name, err)
 		}
 		for _, deviceType := range want.DeviceTypes {
-			got, err := ResolveProfile(AutoProfile, deviceType)
+			got, err := ResolveProfile(AutoProfile, identityFor(want, deviceType))
 			if err != nil {
 				t.Fatalf("auto on device type 0x%04X: %v", deviceType, err)
 			}
@@ -45,7 +61,7 @@ func TestResolveProfileAutoSelectsByDeviceType(t *testing.T) {
 }
 
 func TestResolveProfileAutoRejectsUnknownHardware(t *testing.T) {
-	_, err := ResolveProfile(AutoProfile, 0x0104)
+	_, err := ResolveProfile(AutoProfile, map[int]uint16{deviceTypeRegister: 0x0104})
 	var unsupported ErrUnsupportedDevice
 	if !errors.As(err, &unsupported) {
 		t.Fatalf("error = %v (%T), want ErrUnsupportedDevice", err, err)
@@ -61,7 +77,7 @@ func TestResolveProfileAutoRejectsUnknownHardware(t *testing.T) {
 // An explicit profile is still checked. This is the case that produced a dashboard of
 // confident, wrong numbers before the guard existed.
 func TestResolveProfileRejectsForcedMismatch(t *testing.T) {
-	_, err := ResolveProfile(SinglePhase.Name, 0x0006)
+	_, err := ResolveProfile(SinglePhase.Name, map[int]uint16{deviceTypeRegister: 0x0006})
 	var mismatch ErrProfileMismatch
 	if !errors.As(err, &mismatch) {
 		t.Fatalf("error = %v (%T), want ErrProfileMismatch", err, err)
@@ -74,14 +90,76 @@ func TestResolveProfileRejectsForcedMismatch(t *testing.T) {
 }
 
 func TestResolveProfileHonoursMatchingOverride(t *testing.T) {
-	profile, err := ResolveProfile(ThreePhaseHV.Name, 0x0006)
+	profile, err := ResolveProfile(ThreePhaseHV.Name, map[int]uint16{deviceTypeRegister: 0x0006})
 	if err != nil || profile.Name != ThreePhaseHV.Name {
 		t.Fatalf("ResolveProfile() = %q, %v; want %q, nil", profile.Name, err, ThreePhaseHV.Name)
 	}
 }
 
+// Two single-phase families report the same device type but scale grid, CT and load
+// power and battery current differently, so the rating decides between them.
+func TestResolveProfileChoosesSinglePhaseFamilyByRating(t *testing.T) {
+	tests := []struct {
+		name      string
+		registers map[int]uint16
+		want      string
+	}{
+		{"8 kW SG04LP1", singlePhase8KIdentity, SinglePhase.Name},
+		{"16 kW", map[int]uint16{0x0000: 0x0003, 0x0010: 0x7100, 0x0011: 0x0002}, SinglePhase12To16K.Name},
+		{"12 kW boundary", map[int]uint16{0x0000: 0x0003, 0x0010: 0xD4C0, 0x0011: 0x0001}, SinglePhase12To16K.Name},
+		{"16 kW legacy device type", map[int]uint16{0x0000: 0x0300, 0x0010: 0x7100, 0x0011: 0x0002}, SinglePhase12To16K.Name},
+		// An unreadable rating keeps the historical map rather than guessing.
+		{"unreadable rating", map[int]uint16{0x0000: 0x0003}, SinglePhase.Name},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			profile, err := ResolveProfile(AutoProfile, test.registers)
+			if err != nil {
+				t.Fatalf("ResolveProfile() error = %v", err)
+			}
+			if profile.Name != test.want {
+				t.Fatalf("ResolveProfile() = %q, want %q", profile.Name, test.want)
+			}
+		})
+	}
+}
+
+// A forced profile is still checked against the rating: forcing the SG04LP1 map onto a
+// 16 kW unit is exactly the factor-of-ten error this check exists to stop.
+func TestResolveProfileRejectsForcedProfileThatContradictsRating(t *testing.T) {
+	tests := []struct {
+		profile   string
+		registers map[int]uint16
+		mentions  []string
+	}{
+		{SinglePhase.Name, map[int]uint16{0x0000: 0x0003, 0x0010: 0x7100, 0x0011: 0x0002}, []string{"16000 W", SinglePhase.Name}},
+		{SinglePhase12To16K.Name, singlePhase8KIdentity, []string{"8000 W", SinglePhase12To16K.Name}},
+	}
+	for _, test := range tests {
+		t.Run(test.profile, func(t *testing.T) {
+			_, err := ResolveProfile(test.profile, test.registers)
+			var mismatch ErrRatingMismatch
+			if !errors.As(err, &mismatch) {
+				t.Fatalf("error = %v (%T), want ErrRatingMismatch", err, err)
+			}
+			for _, want := range test.mentions {
+				if !strings.Contains(err.Error(), want) {
+					t.Fatalf("error %q does not mention %q", err.Error(), want)
+				}
+			}
+		})
+	}
+}
+
+func TestResolveProfileHonoursForcedFamilyWhenRatingUnreadable(t *testing.T) {
+	profile, err := ResolveProfile(SinglePhase12To16K.Name, map[int]uint16{0x0000: 0x0003})
+	if err != nil || profile.Name != SinglePhase12To16K.Name {
+		t.Fatalf("ResolveProfile() = %q, %v; want %q, nil", profile.Name, err, SinglePhase12To16K.Name)
+	}
+}
+
 func TestResolveProfileRejectsUnknownName(t *testing.T) {
-	if _, err := ResolveProfile("two-phase", 0x0003); err == nil {
+	if _, err := ResolveProfile("two-phase", map[int]uint16{deviceTypeRegister: 0x0003}); err == nil {
 		t.Fatal("ResolveProfile() error = nil, want unknown profile error")
 	}
 }
@@ -127,20 +205,24 @@ func TestIdentityDecodesThreePhaseHardware(t *testing.T) {
 // Values captured from the live SG04LP1. These registers answer, but with a layout that
 // is not the three-phase family's: 0x0016 = 0x1A08 would decode as 8 phases and 10 MPPTs,
 // and 0x0014/0x0015 as a 65 kW single-phase hybrid. Publishing any of it would be worse
-// than publishing nothing, because it looks like data.
+// than publishing nothing, because it looks like data. The single-phase family keeps its
+// rating at 0x0010/0x0011 instead (0x00013880 x 0.1 W = 8 kW here), and only that is read.
 func TestIdentityDropsExtendedFieldsOnSinglePhase(t *testing.T) {
 	identity := SinglePhase.Identity(map[int]uint16{
 		0x0000: 0x0003,
+		0x0010: 0x3880, 0x0011: 1,
 		0x0014: 255, 0x0015: 10,
 		0x0016: 0x1A08,
-		0x000D: 24614, 0x0011: 1,
+		0x000D: 24614,
 	})
 	if identity.DeviceClass != "single-phase hybrid inverter" {
 		t.Errorf("DeviceClass = %q", identity.DeviceClass)
 	}
-	if identity.RatedPowerW != 0 || identity.Phases != 0 || identity.MPPTs != 0 {
-		t.Errorf("extended identity leaked: rated=%v phases=%d mppts=%d",
-			identity.RatedPowerW, identity.Phases, identity.MPPTs)
+	if identity.RatedPowerW != 8000 {
+		t.Errorf("RatedPowerW = %v, want 8000 from 0x0010/0x0011", identity.RatedPowerW)
+	}
+	if identity.Phases != 0 || identity.MPPTs != 0 {
+		t.Errorf("extended identity leaked: phases=%d mppts=%d", identity.Phases, identity.MPPTs)
 	}
 	if identity.ControlBoard != "" || identity.CommBoard != "" {
 		t.Errorf("firmware leaked: %q / %q", identity.ControlBoard, identity.CommBoard)

@@ -143,11 +143,11 @@ func registerAddressValue(register int) uint16 {
 	return uint16(register)
 }
 
-// singlePhaseDeviceValue answers register 0x0000 with a single-phase device type and
-// every other register with its own address.
+// singlePhaseDeviceValue answers like an 8 kW single-phase unit: device type 0x0003 at
+// 0x0000, the rating at 0x0010/0x0011, and every other register with its own address.
 func singlePhaseDeviceValue(register int) uint16 {
-	if register == deviceTypeRegister {
-		return 0x0003
+	if value, ok := singlePhase8KIdentity[register]; ok {
+		return value
 	}
 	return uint16(register)
 }
@@ -286,7 +286,7 @@ func TestModbusTCPIdentityAndSnapshotEndToEnd(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ReadIdentityRegisters() error = %v", err)
 	}
-	profile, err := ResolveProfile(AutoProfile, identityRegisters[deviceTypeRegister])
+	profile, err := ResolveProfile(AutoProfile, identityRegisters)
 	if err != nil {
 		t.Fatalf("ResolveProfile() error = %v", err)
 	}

@@ -67,14 +67,36 @@ rather than risk reading a late reply as the answer to the next request.
 One exporter process reads one inverter using one register profile. The profile decides
 both which registers are read and how they are scaled.
 
-| Profile | Hardware | Device type (`0x0000`) |
-| --- | --- | --- |
-| `single-phase` | low-voltage single-phase hybrid, SUN-*-SG04LP1 family | `0x0003`, `0x0300` |
-| `three-phase-hv` | high-voltage three-phase hybrid, SUN-*-SG01HP3 family | `0x0006`–`0x0008`, `0x0600`, `0x0601` |
+| Profile | Hardware | Device type (`0x0000`) | Rated power |
+| --- | --- | --- | --- |
+| `single-phase` | low-voltage single-phase hybrid, SUN-*-SG04LP1 family | `0x0003`, `0x0300` | below 12 kW |
+| `single-phase-12-16k` | low-voltage single-phase hybrid, SUN-12/14/16K-SG01LP1 class | `0x0003`, `0x0300` | 12 kW and above |
+| `three-phase-hv` | high-voltage three-phase hybrid, SUN-*-SG01HP3 family | `0x0006`–`0x0008`, `0x0600`, `0x0601` | any |
 
 The default, `-profile auto`, reads the inverter's device-type register `0x0000` at startup
 and selects the matching profile. Naming a profile explicitly still works and is still
 checked, so an override cannot silently decode the wrong machine.
+
+The two single-phase profiles share a device type, so `0x0000` alone cannot tell them
+apart. The larger units report grid, CT and load power in 10 W steps and battery current
+in 0.1 A steps; read through the smaller units' map, those values come out ten times too
+small and still look plausible. Auto-detection therefore also reads the rated power from
+registers `0x0010`/`0x0011`. If the rating is unreadable, it falls back to `single-phase`
+and logs a warning. A forced profile that contradicts a readable rating is rejected:
+
+```text
+inverter is rated 16000 W, but profile "single-phase" covers below 12000 W; its power and
+current registers would be read at the wrong scale. Use -profile auto or a matching profile
+```
+
+The split is measured at its ends only: an 8 kW unit at the smaller scale and a 16 kW unit
+at the larger one. The 12 kW boundary follows Deye documenting the 12, 14 and 16 kW units
+as one family, and is unverified on a 12 or 14 kW unit. If yours reads wrong, compare grid
+voltage × grid current with `deye_total_grid_power`: a factor of ten means the boundary is
+wrong for that model. Please report it.
+
+The PV power, voltage and current registers of `single-phase-12-16k` keep the smaller
+units' scale. They are not yet verified on a unit with panels connected.
 
 **Picking the wrong profile does not fail loudly on its own.** The register windows overlap
 between models, so a mismatched profile reads every register successfully and publishes
@@ -174,7 +196,7 @@ register writes:
 On three-phase high-voltage systems, effective capacity comes from the BMS-corrected
 capacity register and may intentionally differ from the capacity configured in the inverter.
 
-Inverter metric names and register interpretation live in [`internal/deye/catalog.go`](internal/deye/catalog.go) (single-phase) and [`internal/deye/catalog_three_phase.go`](internal/deye/catalog_three_phase.go) (three-phase).
+Inverter metric names and register interpretation live in [`internal/deye/catalog.go`](internal/deye/catalog.go) (single-phase), [`internal/deye/catalog_single_phase_12_16k.go`](internal/deye/catalog_single_phase_12_16k.go) (the scales that differ on 12 kW and larger single-phase units) and [`internal/deye/catalog_three_phase.go`](internal/deye/catalog_three_phase.go) (three-phase).
 
 ## Local Go build and tests
 

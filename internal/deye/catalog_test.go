@@ -1,6 +1,7 @@
 package deye
 
 import (
+	"math"
 	"slices"
 	"strings"
 	"testing"
@@ -13,6 +14,7 @@ func TestMetricCatalog(t *testing.T) {
 		want    int
 	}{
 		{SinglePhase, 84},
+		{SinglePhase12To16K, 84},
 		{ThreePhaseHV, 70},
 	} {
 		t.Run(test.profile.Name, func(t *testing.T) {
@@ -136,22 +138,55 @@ func TestPhaseLabelValuesAreConsistent(t *testing.T) {
 	}
 }
 
-// Device-type values must not overlap between profiles, otherwise verification cannot
-// tell an operator which profile to pick.
-func TestProfilesClaimDistinctDeviceTypes(t *testing.T) {
-	owner := map[uint16]string{}
+// Profiles may share a device type only when the inverter's rating tells them apart:
+// both must read the rating from the same registers, their rating ranges must not
+// overlap, and exactly one must have no lower bound so an unreadable rating still has a
+// deterministic answer. Anything looser and verification cannot tell an operator which
+// profile to pick.
+func TestProfilesSharingADeviceTypeAreSeparatedByRating(t *testing.T) {
+	byDeviceType := map[uint16][]Profile{}
 	for _, name := range ProfileNames() {
 		profile, err := ProfileByName(name)
 		if err != nil {
 			t.Fatalf("ProfileByName(%q) error = %v", name, err)
 		}
 		for _, deviceType := range profile.DeviceTypes {
-			if previous, clash := owner[deviceType]; clash {
-				t.Fatalf("device type 0x%04X claimed by both %q and %q", deviceType, previous, name)
-			}
-			owner[deviceType] = name
+			byDeviceType[deviceType] = append(byDeviceType[deviceType], profile)
 		}
 	}
+	for deviceType, sharing := range byDeviceType {
+		if len(sharing) < 2 {
+			continue
+		}
+		unbounded := 0
+		for index, profile := range sharing {
+			if len(profile.RatedPowerRegisters) != 2 || !slices.Equal(profile.RatedPowerRegisters, sharing[0].RatedPowerRegisters) {
+				t.Fatalf("device type 0x%04X: %q does not read the rating from the same registers as %q",
+					deviceType, profile.Name, sharing[0].Name)
+			}
+			if profile.MinRatedPowerW == 0 {
+				unbounded++
+			}
+			for _, other := range sharing[index+1:] {
+				if ratingRangesOverlap(profile, other) {
+					t.Fatalf("device type 0x%04X: rating ranges of %q and %q overlap", deviceType, profile.Name, other.Name)
+				}
+			}
+		}
+		if unbounded != 1 {
+			t.Fatalf("device type 0x%04X: %d profiles have no lower rating bound, want exactly 1", deviceType, unbounded)
+		}
+	}
+}
+
+func ratingRangesOverlap(first, second Profile) bool {
+	upper := func(profile Profile) float64 {
+		if profile.MaxRatedPowerW == 0 {
+			return math.Inf(1)
+		}
+		return profile.MaxRatedPowerW
+	}
+	return first.MinRatedPowerW < upper(second) && second.MinRatedPowerW < upper(first)
 }
 
 func TestProfileByNameRejectsUnknown(t *testing.T) {
