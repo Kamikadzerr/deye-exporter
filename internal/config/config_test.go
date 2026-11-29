@@ -14,7 +14,7 @@ func TestParseDefaultsAndEnvironment(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Parse() error = %v", err)
 	}
-	if cfg.InverterPort != 8899 || cfg.ListenAddress != ":9105" {
+	if cfg.Transport != "solarman" || cfg.InverterPort != 8899 || cfg.ListenAddress != ":9105" {
 		t.Fatalf("unexpected defaults: %+v", cfg)
 	}
 	if cfg.PollInterval != 5*time.Second || cfg.ValidationDelay != 15*time.Second || cfg.MetricExpiration != 45*time.Second {
@@ -25,6 +25,47 @@ func TestParseDefaultsAndEnvironment(t *testing.T) {
 	}
 	if cfg.BatteryCapacityKWh != 40.96 {
 		t.Fatalf("BatteryCapacityKWh = %v", cfg.BatteryCapacityKWh)
+	}
+}
+
+// Selecting the Modbus TCP transport moves the default port to 502 on its own; an
+// explicit port, from the flag or the environment, still wins.
+func TestParseTransportSelectsDefaultPort(t *testing.T) {
+	tests := []struct {
+		name      string
+		transport string
+		portEnv   string
+		args      []string
+		wantPort  int
+	}{
+		{name: "solarman default", transport: "", wantPort: 8899},
+		{name: "modbus tcp default", transport: "modbus-tcp", wantPort: 502},
+		{name: "modbus tcp from flag", args: []string{"-transport=modbus-tcp"}, wantPort: 502},
+		{name: "explicit flag port wins", transport: "modbus-tcp", args: []string{"-inverter-port=1502"}, wantPort: 1502},
+		{name: "explicit env port wins", transport: "modbus-tcp", portEnv: "1503", wantPort: 1503},
+		{name: "empty env port is unset", transport: "modbus-tcp", portEnv: "", wantPort: 502},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			t.Setenv("DEYE_INVERTER_HOST", "192.0.2.10")
+			t.Setenv("DEYE_TRANSPORT", test.transport)
+			t.Setenv("DEYE_INVERTER_PORT", test.portEnv)
+			cfg, err := Parse(test.args)
+			if err != nil {
+				t.Fatalf("Parse() error = %v", err)
+			}
+			if cfg.InverterPort != test.wantPort {
+				t.Fatalf("InverterPort = %d, want %d", cfg.InverterPort, test.wantPort)
+			}
+		})
+	}
+}
+
+func TestParseRejectsUnknownTransport(t *testing.T) {
+	t.Setenv("DEYE_INVERTER_HOST", "192.0.2.10")
+	_, err := Parse([]string{"-transport=modbus-rtu"})
+	if err == nil || !strings.Contains(err.Error(), "transport must be") {
+		t.Fatalf("Parse() error = %v, want transport validation error", err)
 	}
 }
 
