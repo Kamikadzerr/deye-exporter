@@ -1,8 +1,8 @@
 # Deye Solar Exporter
 
-A read-only Prometheus exporter for Deye hybrid inverters connected through a Solarman V5 logger on TCP port 8899. It supports low-voltage single-phase and high-voltage three-phase models, detects which is attached, exposes their measurements as `deye_*` metrics, and adds exporter health metrics.
+A read-only Prometheus exporter for Deye hybrid inverters, reached either through a Solarman V5 data logger (TCP 8899) or through a Modbus TCP gateway wired to the inverter's RS485 port (TCP 502). It supports low-voltage single-phase and high-voltage three-phase models, detects which is attached, exposes their measurements as `deye_*` metrics, and adds exporter health metrics.
 
-One exporter process monitors one logger using Modbus slave ID 1. Run several to monitor several inverters.
+One exporter process monitors one inverter using Modbus slave ID 1. Run several to monitor several inverters.
 
 Multi-arch images (linux/amd64, linux/arm64) are published to Docker Hub as [`kamikadzerr/deye-exporter`](https://hub.docker.com/r/kamikadzerr/deye-exporter). The VictoriaMetrics + Grafana stack and the dashboards that consume these metrics live in a separate deployment repository.
 
@@ -12,7 +12,7 @@ Multi-arch images (linux/amd64, linux/arm64) are published to Docker Hub as [`ka
 - Reads all register blocks into one logical snapshot. A failed or short block discards the entire snapshot and retries it from the beginning.
 - Keeps a bounded three-sample buffer with the default timings. Instantaneous electrical measurements are averaged; energy, alert, and time-of-use values use the newest buffered sample.
 - Removes stale samples from Prometheus and deletes their buffer state after 30 seconds. The remaining last-update state is deleted after 45 seconds.
-- Discovers the logger serial from `http://<inverter-host>/status.html` when `DEYE_LOGGER_SERIAL` is empty.
+- With the `solarman` transport, discovers the logger serial from `http://<inverter-host>/status.html` when `DEYE_LOGGER_SERIAL` is empty. The `modbus-tcp` transport needs no serial and makes no HTTP request.
 - Publishes inverter/BMS battery capacity and operating limits so the dashboard can estimate time to full or runtime to the configured shutdown SOC. A manually configured kWh capacity remains available as a compatibility fallback.
 - Exposes `GET /metrics`, `GET /-/healthy`, and `GET /-/ready` on port 9105.
 
@@ -38,6 +38,29 @@ docker run -d --name deye-exporter --restart unless-stopped \
 ```
 
 Metrics appear at `http://127.0.0.1:9105/metrics` roughly `DEYE_VALIDATION_DELAY` (15 s by default) after start, once the sample buffer is full. The exporter itself has no authentication, so publish its port on loopback or a trusted network only.
+
+## Transports
+
+| Transport | Talks to | Port | Notes |
+| --- | --- | --- | --- |
+| `solarman` (default) | A Solarman V5 data logger plugged into the inverter | 8899 | Needs the logger serial, set or discovered from the logger's status page. |
+| `modbus-tcp` | A Modbus TCP gateway (for example an RS485-to-Ethernet adapter) on the inverter's Modbus port | 502 | No serial, no HTTP. Reads slave ID 1. |
+
+Both transports issue only Modbus function `0x03` (read holding registers), in the same chunks
+of at most 100 registers, and feed the same profile detection and decoding, so metrics are
+identical whichever path a site uses. Switch with `DEYE_TRANSPORT=modbus-tcp`; the port follows
+unless you set it.
+
+```sh
+docker run -d --name deye-exporter-gateway --restart unless-stopped \
+  -e DEYE_INVERTER_HOST=192.0.2.20 -e DEYE_TRANSPORT=modbus-tcp \
+  -p 127.0.0.1:9107:9105 \
+  kamikadzerr/deye-exporter:latest
+```
+
+A Modbus TCP reply does not repeat the register address it answers, so the reader matches
+every reply on transaction ID, unit, function and byte count, and reconnects after any error
+rather than risk reading a late reply as the answer to the next request.
 
 ## Register profiles
 
@@ -112,13 +135,14 @@ Every command-line flag has a matching `DEYE_*` environment variable. Flags take
 
 | Flag | Environment variable | Default | Description |
 | --- | --- | --- | --- |
-| `-inverter-host` | `DEYE_INVERTER_HOST` | required | Solarman logger host or IP |
+| `-inverter-host` | `DEYE_INVERTER_HOST` | required | Solarman logger or Modbus TCP gateway host or IP |
+| `-transport` | `DEYE_TRANSPORT` | `solarman` | `solarman` for a Solarman V5 data logger, `modbus-tcp` for a Modbus TCP gateway |
 | `-profile` | `DEYE_PROFILE` | `auto` | Register profile, or `auto` to detect from the device |
-| `-inverter-port` | `DEYE_INVERTER_PORT` | `8899` | Solarman V5 TCP port |
-| `-logger-serial` | `DEYE_LOGGER_SERIAL` | empty | Logger serial; empty enables HTTP discovery |
+| `-inverter-port` | `DEYE_INVERTER_PORT` | `8899` / `502` | Inverter TCP port; defaults to 8899 for `solarman` and 502 for `modbus-tcp` |
+| `-logger-serial` | `DEYE_LOGGER_SERIAL` | empty | Logger serial (`solarman` only); empty enables HTTP discovery |
 | `-battery-capacity-kwh` | `DEYE_BATTERY_CAPACITY_KWH` | `0` | Usable battery capacity in kWh for ETA calculations; zero omits the metric |
-| `-http-user` | `DEYE_HTTP_USER` | `admin` | Status-page username for serial discovery |
-| `-http-password` | `DEYE_HTTP_PASSWORD` | `admin` | Status-page password for serial discovery |
+| `-http-user` | `DEYE_HTTP_USER` | `admin` | Status-page username for serial discovery (`solarman` only) |
+| `-http-password` | `DEYE_HTTP_PASSWORD` | `admin` | Status-page password for serial discovery (`solarman` only) |
 | `-web-listen-address` | `DEYE_WEB_LISTEN_ADDRESS` | `:9105` | Exporter HTTP listen address |
 | `-poll-interval` | `DEYE_POLL_INTERVAL` | `5s` | Interval between complete snapshots |
 | `-request-timeout` | `DEYE_REQUEST_TIMEOUT` | `8s` | Solarman network timeout |

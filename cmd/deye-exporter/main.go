@@ -46,8 +46,10 @@ func run(logger *slog.Logger) error {
 	ctx, cancel := context.WithCancel(signalContext)
 	defer cancel()
 
+	// Only a Solarman logger has a serial and a status page; a Modbus TCP gateway needs
+	// neither, and may not serve HTTP at all.
 	loggerSerial := uint32(cfg.LoggerSerial)
-	if loggerSerial == 0 {
+	if cfg.Transport == deye.TransportSolarman && loggerSerial == 0 {
 		discoveryContext, discoveryCancel := context.WithTimeout(ctx, cfg.RequestTimeout)
 		statusURL := (&url.URL{
 			Scheme: "http",
@@ -78,7 +80,13 @@ func run(logger *slog.Logger) error {
 	// profile was auto-detected or forced — is what separates an obvious
 	// misconfiguration from a silent one.
 	address := net.JoinHostPort(cfg.InverterHost, strconv.Itoa(cfg.InverterPort))
-	reader := deye.NewReader(address, loggerSerial, cfg.RequestTimeout)
+	var reader deye.RegisterReader
+	switch cfg.Transport {
+	case deye.TransportModbusTCP:
+		reader = deye.NewModbusTCPReader(address, cfg.RequestTimeout)
+	default:
+		reader = deye.NewReader(address, loggerSerial, cfg.RequestTimeout)
+	}
 	identityRegisters, err := deye.ReadIdentityRegisters(reader)
 	if err != nil {
 		_ = reader.Close()
@@ -136,6 +144,7 @@ func run(logger *slog.Logger) error {
 	go metricsExporter.RunCleanup(ctx, 10*time.Second)
 
 	logger.Info("starting Deye polling",
+		"transport", cfg.Transport,
 		"address", address,
 		"poll_interval", cfg.PollInterval,
 		"validation_delay", cfg.ValidationDelay,

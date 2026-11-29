@@ -15,7 +15,7 @@ import (
 
 const (
 	defaultProfile        = deye.AutoProfile
-	defaultInverterPort   = 8899
+	defaultTransport      = deye.TransportSolarman
 	defaultListenAddress  = ":9105"
 	defaultPollInterval   = 5 * time.Second
 	defaultRequestTimeout = 8 * time.Second
@@ -27,6 +27,7 @@ const (
 type Config struct {
 	InverterHost       string
 	Profile            string
+	Transport          string
 	InverterPort       int
 	LoggerSerial       uint
 	BatteryCapacityKWh float64
@@ -44,7 +45,9 @@ func Parse(args []string) (Config, error) {
 	var cfg Config
 	var err error
 
-	portDefault, err := envInt("DEYE_INVERTER_PORT", defaultInverterPort)
+	// Zero means "unset": the port then follows the transport (8899 or 502) once flags
+	// are parsed, so -transport alone is enough to switch both.
+	portDefault, err := envInt("DEYE_INVERTER_PORT", 0)
 	if err != nil {
 		return cfg, err
 	}
@@ -78,12 +81,17 @@ func Parse(args []string) (Config, error) {
 	}
 
 	fs := flag.NewFlagSet("deye-exporter", flag.ContinueOnError)
-	fs.StringVar(&cfg.InverterHost, "inverter-host", os.Getenv("DEYE_INVERTER_HOST"), "Deye logger host or IP (env DEYE_INVERTER_HOST)")
+	fs.StringVar(&cfg.InverterHost, "inverter-host", os.Getenv("DEYE_INVERTER_HOST"), "Solarman logger or Modbus TCP gateway host or IP (env DEYE_INVERTER_HOST)")
 	fs.StringVar(&cfg.Profile, "profile", envString("DEYE_PROFILE", defaultProfile),
 		fmt.Sprintf("inverter register profile: %q detects from the device, or force one of %s (env DEYE_PROFILE)",
 			deye.AutoProfile, strings.Join(deye.ProfileNames(), ", ")))
-	fs.IntVar(&cfg.InverterPort, "inverter-port", portDefault, "Solarman V5 TCP port (env DEYE_INVERTER_PORT)")
-	fs.UintVar(&cfg.LoggerSerial, "logger-serial", serialDefault, "logger serial; discover from status page when zero (env DEYE_LOGGER_SERIAL)")
+	fs.StringVar(&cfg.Transport, "transport", envString("DEYE_TRANSPORT", defaultTransport),
+		fmt.Sprintf("how to reach the inverter: %q for a Solarman V5 data logger, %q for a Modbus TCP gateway (env DEYE_TRANSPORT)",
+			deye.TransportSolarman, deye.TransportModbusTCP))
+	fs.IntVar(&cfg.InverterPort, "inverter-port", portDefault,
+		fmt.Sprintf("inverter TCP port; zero selects the transport default, %d for %s and %d for %s (env DEYE_INVERTER_PORT)",
+			deye.DefaultPort(deye.TransportSolarman), deye.TransportSolarman, deye.DefaultPort(deye.TransportModbusTCP), deye.TransportModbusTCP))
+	fs.UintVar(&cfg.LoggerSerial, "logger-serial", serialDefault, "logger serial for the solarman transport; discover from status page when zero (env DEYE_LOGGER_SERIAL)")
 	fs.Float64Var(&cfg.BatteryCapacityKWh, "battery-capacity-kwh", capacityDefault, "usable battery capacity for dashboard runtime estimates; zero disables the metric (env DEYE_BATTERY_CAPACITY_KWH)")
 	fs.StringVar(&cfg.HTTPUser, "http-user", envString("DEYE_HTTP_USER", "admin"), "status-page username used for serial discovery (env DEYE_HTTP_USER)")
 	fs.StringVar(&cfg.HTTPPassword, "http-password", envString("DEYE_HTTP_PASSWORD", "admin"), "status-page password used for serial discovery (env DEYE_HTTP_PASSWORD)")
@@ -96,6 +104,9 @@ func Parse(args []string) (Config, error) {
 	if err := fs.Parse(args); err != nil {
 		return cfg, err
 	}
+	if cfg.InverterPort == 0 {
+		cfg.InverterPort = deye.DefaultPort(cfg.Transport)
+	}
 
 	if err := cfg.Validate(); err != nil {
 		return cfg, err
@@ -106,6 +117,11 @@ func Parse(args []string) (Config, error) {
 func (c Config) Validate() error {
 	if c.InverterHost == "" {
 		return errors.New("missing inverter host: set -inverter-host or DEYE_INVERTER_HOST")
+	}
+	switch c.Transport {
+	case deye.TransportSolarman, deye.TransportModbusTCP:
+	default:
+		return fmt.Errorf("transport must be %q or %q, got %q", deye.TransportSolarman, deye.TransportModbusTCP, c.Transport)
 	}
 	if c.Profile != deye.AutoProfile {
 		if _, err := deye.ProfileByName(c.Profile); err != nil {

@@ -1,6 +1,6 @@
 # CLAUDE.md
 
-Prometheus exporter for Deye hybrid inverters (single-phase and three-phase) reached over a Solarman V5 logger (TCP 8899). Module `deye-exporter`, Go 1.26. The VictoriaMetrics + Grafana stack and dashboards that consume it live in a separate deployment repository.
+Prometheus exporter for Deye hybrid inverters (single-phase and three-phase) reached over a Solarman V5 logger (TCP 8899) or a Modbus TCP gateway (TCP 502). Module `deye-exporter`, Go 1.26. The VictoriaMetrics + Grafana stack and dashboards that consume it live in a separate deployment repository.
 
 Read `README.md` for user-facing behavior, the full flag/env table, and published image tags. This file covers what isn't obvious from reading the code.
 
@@ -32,7 +32,8 @@ Four packages, one direction of dependency: `cmd/deye-exporter` → `internal/{c
 - `internal/deye/profile.go` — `Profile` binds a catalog to its register blocks and the device-type values it decodes, plus `Identity`/`ResolveProfile` for auto-detection.
 - `internal/deye/catalog.go` — types, helpers, and the 84-metric `SinglePhase` profile.
 - `internal/deye/catalog_three_phase.go` — the 70-metric `ThreePhaseHV` profile.
-- `internal/deye/client.go` — `SnapshotClient` reads the profile's blocks in ≤100-register chunks over `github.com/snowirbis/solarman`.
+- `internal/deye/client.go` — `RegisterReader` (the transport seam) and `SnapshotClient`, which reads the profile's blocks in ≤100-register chunks through it. `NewReader` is the Solarman V5 transport over `github.com/snowirbis/solarman`.
+- `internal/deye/modbus_tcp.go` — `ModbusTCPReader`, the stdlib-only Modbus TCP transport, plus the `Transport*` names and `DefaultPort`. `main` picks the reader from `-transport`; nothing above the reader knows which one is in use.
 - `internal/deye/decoder.go` — pure register-map → `map[string]float64`.
 - `internal/deye/discovery.go` — scrapes `cover_mid` out of `http://<host>/status.html` when no logger serial is configured.
 - `internal/exporter/` — buffering, aggregation, Prometheus registration, HTTP handlers.
@@ -85,6 +86,12 @@ not be negated; live PV/load balance and SOC direction verify that sign.
 ### Read-only is an invariant
 
 No Modbus write path exists anywhere, deliberately. Do not add register writes, a control API, or a "set" endpoint without an explicit request — the exporter's safety story and the licensing note in the README (protocol behavior was studied, not copied, from GPL sources) both depend on it.
+
+Both transports build only function `0x03` (read holding registers). `ModbusTCPReader` constructs its frames by hand, so this is enforced by test: the fake server in `modbus_tcp_test.go` records any other function code as a violation, which fails every test in that file.
+
+### Modbus TCP replies carry no address
+
+A Modbus TCP response does not repeat the start register it answers, so a late reply to a timed-out request is well-formed data for the next request's registers. `ModbusTCPReader` therefore matches transaction, protocol, unit, function and byte count on every reply, and closes the connection after **any** error. Do not keep the connection open across an error "for efficiency": a mutation test showed the next read then parses the previous reply's body as a header. A short reply without the byte-count check panics the process.
 
 ### Poll and publish are decoupled
 
