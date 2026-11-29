@@ -74,11 +74,11 @@ func run(logger *slog.Logger) error {
 	registry.MustRegister(buildInfo)
 	buildInfo.WithLabelValues(version, commit, buildDate).Set(1)
 
-	// Identity first: register 0x0000 chooses the profile, and no other register can be
-	// interpreted until it is known. A mismatched profile reads every register
-	// successfully and publishes plausible nonsense, so resolving here — whether the
-	// profile was auto-detected or forced — is what separates an obvious
-	// misconfiguration from a silent one.
+	// Identity first: register 0x0000, and where models share it the rating, choose the
+	// profile, and no other register can be interpreted until it is known. A mismatched
+	// profile reads every register successfully and publishes plausible nonsense, so
+	// resolving here — whether the profile was auto-detected or forced — is what
+	// separates an obvious misconfiguration from a silent one.
 	address := net.JoinHostPort(cfg.InverterHost, strconv.Itoa(cfg.InverterPort))
 	var reader deye.RegisterReader
 	switch cfg.Transport {
@@ -92,12 +92,19 @@ func run(logger *slog.Logger) error {
 		_ = reader.Close()
 		return err
 	}
-	profile, err := deye.ResolveProfile(cfg.Profile, identityRegisters[0x0000])
+	profile, err := deye.ResolveProfile(cfg.Profile, identityRegisters)
 	if err != nil {
 		_ = reader.Close()
 		return err
 	}
 	identity := profile.Identity(identityRegisters)
+	ratingBounded := profile.MinRatedPowerW > 0 || profile.MaxRatedPowerW > 0
+	if _, ok := profile.RatedPowerW(identityRegisters); !ok && ratingBounded {
+		// Without a rating, models that share a device type but scale power differently
+		// cannot be told apart, so the choice above fell back to a default.
+		logger.Warn("inverter rating is unreadable; profile chosen without it, verify power readings",
+			"profile", profile.Name)
+	}
 
 	metricsExporter := exporter.New(registry, exporter.Config{
 		Profile:            profile,
