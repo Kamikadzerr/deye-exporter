@@ -179,7 +179,9 @@ var singlePhaseMetrics = []Metric{
 	// between the two halves of this counter, so the pair is deliberately not contiguous.
 	latest("deye_total_energy_bought", "Total lifetime energy imported from grid", "kWh", RuleUnsigned32, 0.1, 0, 0x004E, 0x0050),
 	latest("deye_total_energy_sold", "Total lifetime energy exported to grid", "kWh", RuleUnsigned32, 0.1, 0, 0x0051, 0x0052),
-	latest("deye_total_grid_production", "Total grid production energy", "kWh", RuleSigned32, 0.1, 0, 0x003F, 0x0040),
+	// Named after the community map, but this is the inverter's signed net AC energy, not
+	// grid export (that is deye_total_energy_sold). See the pin in catalog_test.go.
+	latest("deye_total_grid_production", "Inverter net lifetime AC energy, delivered minus drawn; negative when charging from the grid outweighs output", "kWh", RuleSigned32, 0.1, 0, 0x003F, 0x0040),
 
 	// Load.
 	avg("deye_total_load_power", "Total house load power", "W", RuleUnsigned16, 1, 0, 0x00B2),

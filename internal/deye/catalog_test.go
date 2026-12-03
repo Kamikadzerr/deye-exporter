@@ -213,6 +213,23 @@ func TestTotalEnergyBoughtSpansNonContiguousRegisters(t *testing.T) {
 	}
 }
 
+// Despite its community name, 0x003F/0x0040 is not grid export: it is the inverter's net
+// lifetime AC energy, rising while the inverter delivers and falling while it draws from
+// the AC side to charge the battery. On units without PV it is legitimately negative, and
+// its change matches load minus bought plus sold. These registers read -1453.0 kWh on a
+// live 8 kW unit with no PV. Decoding them unsigned to "fix" the sign would publish
+// about 429 million kWh.
+func TestTotalGridProductionIsSignedNetInverterEnergy(t *testing.T) {
+	metric := metricByName(t, "deye_total_grid_production")
+	value, err := Decode(metric, map[int]uint16{0x003F: 0xC73E, 0x0040: 0xFFFF})
+	if err != nil {
+		t.Fatalf("Decode() error = %v", err)
+	}
+	if math.Abs(value-(-1453)) > 1e-9 {
+		t.Fatalf("deye_total_grid_production = %v, want -1453 (a net drain on a unit without PV)", value)
+	}
+}
+
 func metricByName(t *testing.T, name string) Metric {
 	t.Helper()
 	return metricByNameInProfile(t, SinglePhase, name)
