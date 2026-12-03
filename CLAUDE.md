@@ -31,7 +31,7 @@ Four packages, one direction of dependency: `cmd/deye-exporter` → `internal/{c
 
 - `internal/deye/profile.go` — `Profile` binds a catalog to its register blocks and the device-type values it decodes, plus `Identity`/`ResolveProfile` for auto-detection.
 - `internal/deye/catalog.go` — types, helpers, and the 84-metric `SinglePhase` profile.
-- `internal/deye/catalog_single_phase_12_16k.go` — `SinglePhase12To16K`: the single-phase catalog with the scales that differ on 12 kW and larger units, derived by `rescaledMetrics`.
+- `internal/deye/catalog_single_phase_12_16k.go` — `SinglePhase12To16K`: the single-phase catalog with the scales that differ on 12 kW and larger units, derived by `rescaledMetrics` and `withoutMetrics`.
 - `internal/deye/catalog_three_phase.go` — the 70-metric `ThreePhaseHV` profile.
 - `internal/deye/client.go` — `RegisterReader` (the transport seam) and `SnapshotClient`, which reads the profile's blocks in ≤100-register chunks through it. `NewReader` is the Solarman V5 transport over `github.com/snowirbis/solarman`.
 - `internal/deye/modbus_tcp.go` — `ModbusTCPReader`, the stdlib-only Modbus TCP transport, plus the `Transport*` names and `DefaultPort`. `main` picks the reader from `-transport`; nothing above the reader knows which one is in use.
@@ -80,7 +80,7 @@ The rating is the exception: each profile names its own location in
 `0x0014`/`0x0015`; single-phase keeps it at `0x0010`/`0x0011`, verified on an 8 kW and a
 16 kW unit.
 
-The two single-phase profiles share device type `0x0003` and differ only in scale: 12 kW
+The two single-phase profiles share device type `0x0003` and differ in scale: 12 kW
 and larger units report grid, CT and load power (`0x00A7`-`0x00AB`, `0x00B0`-`0x00B2`) in
 10 W and battery current (`0x00BF`) in 0.1 A. Through the smaller map those read ten times
 too small and still pass every plausibility check except V×I≈P, which is how it was found.
@@ -88,6 +88,14 @@ too small and still pass every plausibility check except V×I≈P, which is how 
 to `single-phase` with a warning. `TestProfilesSharingADeviceTypeAreSeparatedByRating`
 enforces the split for any future pair. The larger profile's PV scales are unverified (the
 verified unit has no panels); confirm them with V×I≈P before trusting them.
+
+The larger profile also leaves out `deye_dc_temperature`, listed in
+`singlePhase12To16KOmitted`. Its register `0x005A` reads a constant raw 495 (−50.5 °C) on
+the verified 16 kW unit, and Deye Cloud shows the same value. The catalog file records the
+firmware that was checked (control board `0x9028`, comm board `0xC382`) and a TODO to
+recheck `0x005A` on newer firmware. Scales are firmware-dependent: one SUN-16K's battery
+current changed tenfold in a control-board update. Rerun the V×I≈P checks after a firmware
+change before trusting the values.
 
 Scales differ between the low- and high-voltage three-phase variants (battery voltage
 ×0.01 vs ×0.1, battery and per-string PV power ×1 vs ×10). Both are self-consistent under
@@ -124,7 +132,7 @@ A Modbus TCP response does not repeat the start register it answers, so a late r
 
 ## Conventions
 
-- **Adding or changing a metric** means three coordinated edits in the profile you are touching: the entry in its catalog file, an address inside one of that profile's `RegisterBlocks` (`catalog_test.go` fails otherwise), and its pinned count in `catalog_test.go` (84 single-phase, 84 single-phase-12-16k, 70 three-phase). `SinglePhase12To16K` is derived from the single-phase catalog, so a single-phase metric lands in both; a register whose scale differs on the larger units goes in `singlePhase12To16KScales` and its test, with the V×I≈P evidence. Adding a labelled series also means matching label keys across every metric of that name.
+- **Adding or changing a metric** means three coordinated edits in the profile you are touching: the entry in its catalog file, an address inside one of that profile's `RegisterBlocks` (`catalog_test.go` fails otherwise), and its pinned count in `catalog_test.go` (84 single-phase, 83 single-phase-12-16k, 70 three-phase). `SinglePhase12To16K` is derived from the single-phase catalog, so a single-phase metric lands in both unless it is listed in `singlePhase12To16KOmitted` (with the evidence that the larger units do not report it); a register whose scale differs on the larger units goes in `singlePhase12To16KScales` and its test, with the V×I≈P evidence. Adding a labelled series also means matching label keys across every metric of that name.
 - Register addresses are always hex-literal and 4-wide: `0x00BA`.
 - Identifiers are spelled out, not abbreviated — `response`, `registers`, `definition`, `discoveryCancel`. Single letters appear only as method receivers. Match this; it is consistent across the whole codebase.
 - Tests are stdlib-only table/fake style. No testify, no mocking framework. Inject a clock via `newWithClock` and a transport via `NewSnapshotClientWithReader`.
