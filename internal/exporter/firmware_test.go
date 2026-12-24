@@ -82,8 +82,8 @@ func quietLogger() *slog.Logger { return slog.New(slog.NewTextHandler(io.Discard
 
 func TestFirmwareIsPublishedPerComponent(t *testing.T) {
 	exporter, registry, _, _ := firmwareFixture(t)
+	exporter.SetFirmware(map[string]uint16{"control_board": 0x6026, "comm_board": 0xC371})
 	want := map[string]string{"control_board": "0x6026", "comm_board": "0xC371"}
-	exporter.SetFirmware(want)
 	if got := scrapedFirmware(t, exporter, registry); !maps.Equal(got, want) {
 		t.Fatalf("firmware = %v, want %v", got, want)
 	}
@@ -91,7 +91,7 @@ func TestFirmwareIsPublishedPerComponent(t *testing.T) {
 
 func TestFirmwareUpdateReplacesTheOldVersion(t *testing.T) {
 	exporter, registry, clock, source := firmwareFixture(t)
-	exporter.SetFirmware(map[string]string{"control_board": "0x6026", "comm_board": "0xC371", "comm_board_field2": "0x0003"})
+	exporter.SetFirmware(map[string]uint16{"control_board": 0x6026, "comm_board": 0xC371, "comm_board_field2": 0x0003})
 	scrapedFirmware(t, exporter, registry)
 
 	var log bytes.Buffer
@@ -114,7 +114,7 @@ func TestFirmwareUpdateReplacesTheOldVersion(t *testing.T) {
 
 func TestFirmwareIsRereadOnlyWhenDue(t *testing.T) {
 	exporter, _, clock, source := firmwareFixture(t)
-	exporter.SetFirmware(map[string]string{"control_board": "0x6026"})
+	exporter.SetFirmware(map[string]uint16{"control_board": 0x6026})
 
 	exporter.pollAndLog(context.Background(), source, quietLogger())
 	clock.current = clock.current.Add(firmwareRefreshInterval - time.Second)
@@ -133,7 +133,7 @@ func TestFirmwareIsRereadOnlyWhenDue(t *testing.T) {
 
 func TestFirmwareIsNotReadAfterAFailedPoll(t *testing.T) {
 	exporter, _, clock, source := firmwareFixture(t)
-	exporter.SetFirmware(map[string]string{"control_board": "0x6026"})
+	exporter.SetFirmware(map[string]uint16{"control_board": 0x6026})
 	clock.current = clock.current.Add(firmwareRefreshInterval)
 
 	source.snapshotErr = errors.New("inverter is restarting")
@@ -161,7 +161,7 @@ func TestFailedFirmwareReadLeavesEverythingElseAlone(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			exporter, registry, clock, source := firmwareFixture(t)
 			want := map[string]string{"control_board": "0x6026"}
-			exporter.SetFirmware(want)
+			exporter.SetFirmware(map[string]uint16{"control_board": 0x6026})
 			clock.current = clock.current.Add(firmwareRefreshInterval)
 			test.breakSource(source)
 
@@ -195,5 +195,129 @@ func TestFirstFirmwareReadIsNotReportedAsAChange(t *testing.T) {
 	}
 	if strings.Contains(log.String(), "changed") {
 		t.Errorf("log %q reports a change although no version was known before", log.String())
+	}
+}
+
+const lifetimeLoad = "deye_total_load_consumption"
+
+// threePhaseFixture is a unit whose energy counters change scale with its firmware. Its
+// lifetime load is 132711 kWh, stored the way the given control board version stores it.
+func threePhaseFixture(t *testing.T) (*Exporter, *prometheus.Registry, *fakeClock, *inverterFake) {
+	t.Helper()
+	clock := &fakeClock{current: time.Unix(1_800_000_000, 0)}
+	registry := prometheus.NewRegistry()
+	exporter := newWithClock(registry, Config{
+		Profile: deye.ThreePhaseHV, PollInterval: 5 * time.Second,
+		ValidationDelay: 15 * time.Second, MetricExpiration: 45 * time.Second,
+	}, clock.Now)
+	source := &inverterFake{}
+	source.runFirmware(0x1066)
+	return exporter, registry, clock, source
+}
+
+func (f *inverterFake) runFirmware(version uint16) {
+	raw := uint32(1327110)
+	if version >= 0x1098 {
+		raw = 132711
+	}
+	f.snapshot = completeProfileRegisters(deye.ThreePhaseHV)
+	f.snapshot[0x020F], f.snapshot[0x0210] = uint16(raw), uint16(raw>>16)
+	f.identity = map[int]uint16{0x0000: 0x0006, 0x000F: version, 0x0012: 0xC054}
+}
+
+// pollAndScrape runs polls five seconds apart and returns the counter after each scrape,
+// with -1 where the scrape did not have it.
+func pollAndScrape(t *testing.T, exporter *Exporter, registry *prometheus.Registry, clock *fakeClock, source *inverterFake, polls int) []float64 {
+	t.Helper()
+	var scraped []float64
+	for range polls {
+		clock.current = clock.current.Add(5 * time.Second)
+		exporter.pollAndLog(context.Background(), source, quietLogger())
+		exporter.Cleanup()
+		exporter.Publish()
+		value, ok := gatheredValue(t, registry, lifetimeLoad)
+		if !ok {
+			value = -1
+		}
+		scraped = append(scraped, value)
+	}
+	return scraped
+}
+
+// An update takes the inverter offline and changes the counter's unit. Recording even one
+// reading at the old scale would look like a counter reset and add the whole lifetime total
+// to every increase computed across it.
+func TestEnergyCounterDoesNotJumpAcrossAFirmwareUpdate(t *testing.T) {
+	for _, update := range []struct {
+		name     string
+		from, to uint16
+	}{{"upgrade", 0x1066, 0x1135}, {"downgrade", 0x1098, 0x1095}} {
+		t.Run(update.name, func(t *testing.T) {
+			exporter, registry, clock, source := threePhaseFixture(t)
+			source.runFirmware(update.from)
+			scraped := pollAndScrape(t, exporter, registry, clock, source, 4)
+
+			source.snapshotErr = errors.New("inverter is restarting")
+			scraped = append(scraped, pollAndScrape(t, exporter, registry, clock, source, 1)...)
+			source.snapshotErr = nil
+			source.runFirmware(update.to)
+			scraped = append(scraped, pollAndScrape(t, exporter, registry, clock, source, 4)...)
+
+			if last := scraped[len(scraped)-1]; last != 132711 {
+				t.Errorf("lifetime load after the update = %v, want 132711", last)
+			}
+			for _, value := range scraped {
+				if value != -1 && value != 132711 {
+					t.Fatalf("scrapes = %v, want only 132711 or nothing", scraped)
+				}
+			}
+		})
+	}
+}
+
+// The same, when the first firmware read after the restart fails too.
+func TestEnergyCountersWaitUntilTheFirmwareIsConfirmed(t *testing.T) {
+	exporter, registry, clock, source := threePhaseFixture(t)
+	pollAndScrape(t, exporter, registry, clock, source, 4)
+
+	source.snapshotErr = errors.New("inverter is restarting")
+	pollAndScrape(t, exporter, registry, clock, source, 1)
+	source.snapshotErr = nil
+	source.runFirmware(0x1135)
+	source.identityErr = errors.New("timeout")
+	readsBefore := source.identityReads
+	scraped := pollAndScrape(t, exporter, registry, clock, source, 12)
+	for _, value := range scraped {
+		if value != -1 && value != 132711 {
+			t.Fatalf("scrapes = %v, want only 132711 or nothing", scraped)
+		}
+	}
+	if last := scraped[len(scraped)-1]; last != -1 {
+		t.Errorf("lifetime load is still %v a minute after the last confirmed reading", last)
+	}
+	if reads := source.identityReads - readsBefore; reads != 12 {
+		t.Errorf("identity read %d times, want a retry on every poll until it succeeds", reads)
+	}
+	if _, ok := gatheredValue(t, registry, "deye_battery_voltage"); !ok {
+		t.Error("deye_battery_voltage was withheld although its scale does not depend on firmware")
+	}
+	if up, _ := gatheredValue(t, registry, "deye_up"); up != 1 {
+		t.Errorf("deye_up = %v, want 1", up)
+	}
+
+	source.identityErr = nil
+	scraped = pollAndScrape(t, exporter, registry, clock, source, 3)
+	if last := scraped[len(scraped)-1]; last != 132711 {
+		t.Errorf("lifetime load = %v once the firmware is known, want 132711", last)
+	}
+}
+
+func TestStartupFirmwareChoosesTheScale(t *testing.T) {
+	exporter, registry, clock, source := threePhaseFixture(t)
+	source.runFirmware(0x1135)
+	exporter.SetFirmware(map[string]uint16{"control_board": 0x1135})
+	scraped := pollAndScrape(t, exporter, registry, clock, source, 3)
+	if last := scraped[len(scraped)-1]; last != 132711 || source.identityReads != 0 {
+		t.Errorf("lifetime load = %v after %d identity reads, want 132711 after none", last, source.identityReads)
 	}
 }

@@ -59,6 +59,9 @@ type Profile struct {
 	// component name it is published under. Families order these registers differently, so
 	// each profile names its own.
 	FirmwareRegisters map[string]int
+	// FirmwareScales lists the scales that changed in a firmware update. The catalog holds
+	// the scales from before it; ForFirmware applies the ones a unit's version calls for.
+	FirmwareScales []FirmwareScale
 	// MinRatedPowerW and MaxRatedPowerW bound, as the half-open range [min, max), the
 	// ratings whose register scaling this catalog matches. Zero means unbounded. They
 	// choose between profiles that share a device type, and reject a forced profile on

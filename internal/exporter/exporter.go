@@ -46,7 +46,8 @@ type Exporter struct {
 	mu sync.Mutex
 
 	now              func() time.Time
-	profile          deye.Profile
+	catalog          deye.Profile // as configured
+	profile          deye.Profile // catalog with the scales of the running firmware
 	capacity         int
 	bufferExpiration time.Duration
 	metricExpiration time.Duration
@@ -71,6 +72,7 @@ func newWithClock(registry *prometheus.Registry, cfg Config, now func() time.Tim
 	capacity := max(1, int(math.Ceil(float64(cfg.ValidationDelay)/float64(cfg.PollInterval))))
 	exporter := &Exporter{
 		now:              now,
+		catalog:          cfg.Profile,
 		profile:          cfg.Profile,
 		capacity:         capacity,
 		bufferExpiration: 2 * cfg.ValidationDelay,
@@ -89,7 +91,7 @@ func newWithClock(registry *prometheus.Registry, cfg Config, now func() time.Tim
 		}, []string{"result"}),
 		pollDuration: prometheus.NewHistogram(prometheus.HistogramOpts{
 			Name:    "deye_exporter_poll_duration_seconds",
-			Help:    "Time spent reading and decoding a complete inverter snapshot.",
+			Help:    "Time spent reading a complete inverter snapshot.",
 			Buckets: prometheus.DefBuckets,
 		}),
 		lastSuccessTimestamp: prometheus.NewGauge(prometheus.GaugeOpts{
@@ -176,17 +178,21 @@ func (e *Exporter) SetIdentity(registry *prometheus.Registry, profile deye.Profi
 	return nil
 }
 
-func (e *Exporter) Poll(ctx context.Context, source SnapshotSource) error {
+// Poll reads one snapshot and records it. The firmware is checked between the two, because it
+// decides the scale of some registers and an update is most likely right after an outage.
+func (e *Exporter) Poll(ctx context.Context, source InverterSource, logger *slog.Logger) error {
 	started := e.now()
 	registers, err := source.Snapshot(ctx)
+	elapsed := e.now().Sub(started)
 	if err == nil {
+		e.refreshFirmware(ctx, source, logger)
 		var values map[string]float64
-		values, err = deye.DecodeAll(e.profile, registers)
+		values, err = e.decode(registers)
 		if err == nil {
 			e.recordSuccess(values, e.now())
 		}
 	}
-	e.pollDuration.Observe(e.now().Sub(started).Seconds())
+	e.pollDuration.Observe(elapsed.Seconds())
 	if err != nil {
 		e.recordFailure()
 		return err
@@ -218,6 +224,9 @@ func (e *Exporter) recordSuccess(values map[string]float64, now time.Time) {
 }
 
 func (e *Exporter) recordFailure() {
+	e.mu.Lock()
+	e.firmware.confirmed = false
+	e.mu.Unlock()
 	e.up.Set(0)
 	e.pollsTotal.WithLabelValues("error").Inc()
 }
@@ -295,13 +304,9 @@ func (e *Exporter) RunPoller(ctx context.Context, source InverterSource, interva
 }
 
 func (e *Exporter) pollAndLog(ctx context.Context, source InverterSource, logger *slog.Logger) {
-	if err := e.Poll(ctx, source); err != nil {
-		if ctx.Err() == nil {
-			logger.Warn("inverter poll failed", "error", err)
-		}
-		return
+	if err := e.Poll(ctx, source, logger); err != nil && ctx.Err() == nil {
+		logger.Warn("inverter poll failed", "error", err)
 	}
-	e.refreshFirmware(ctx, source, logger)
 }
 
 func (e *Exporter) RunCleanup(ctx context.Context, interval time.Duration) {

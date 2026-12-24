@@ -76,13 +76,13 @@ var singlePhase12To16KScales = map[uint16]float64{
 // publish deye_dc_temperature again if it tracks the heatsink.
 var singlePhase12To16KOmitted = []string{"deye_dc_temperature"}
 
-// rescaledMetrics copies a catalog, replacing the scale of each single-register metric
-// whose register appears in scales. Everything else is shared verbatim, so the two
-// single-phase profiles cannot drift apart.
+// rescaledMetrics copies a catalog, replacing the scale of each metric whose first register
+// appears in scales. Everything else is shared verbatim, so catalogs derived from one
+// another cannot drift apart.
 func rescaledMetrics(metrics []Metric, scales map[uint16]float64) []Metric {
 	rescaled := make([]Metric, len(metrics))
 	for index, metric := range metrics {
-		if scale, ok := scales[metric.Registers[0]]; ok && len(metric.Registers) == 1 {
+		if scale, ok := scales[metric.Registers[0]]; ok {
 			metric.Scale = scale
 		}
 		rescaled[index] = metric

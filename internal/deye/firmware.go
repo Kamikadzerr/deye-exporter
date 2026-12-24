@@ -28,25 +28,29 @@ var (
 	}
 )
 
-// FirmwareVersions returns the firmware version of each component, keyed by component name,
-// as the raw register in hex. Deye Cloud and the LCD may show the same version in another
-// form. Components that read as unset are left out.
+// FirmwareVersions returns the raw firmware version of each component, keyed by component
+// name. Components that read as unset are left out.
 //
 // An inverter restarts during a firmware update and can briefly answer with zeros or
-// garbage, so a block without this profile's device type, or without any version, is an
-// error rather than a new version.
-func (p Profile) FirmwareVersions(registers map[int]uint16) (map[string]string, error) {
+// garbage, so a block without this profile's device type, without any version, or without
+// one that FirmwareScales depends on is an error rather than a new version.
+func (p Profile) FirmwareVersions(registers map[int]uint16) (map[string]uint16, error) {
 	if deviceType := registers[deviceTypeRegister]; !p.Accepts(deviceType) {
 		return nil, fmt.Errorf("read firmware versions: device type 0x%04X does not belong to profile %s", deviceType, p.Name)
 	}
-	versions := make(map[string]string, len(p.FirmwareRegisters))
+	versions := make(map[string]uint16, len(p.FirmwareRegisters))
 	for component, address := range p.FirmwareRegisters {
 		if raw := registers[address]; raw != 0 && raw != 0xFFFF {
-			versions[component] = fmt.Sprintf("0x%04X", raw)
+			versions[component] = raw
 		}
 	}
 	if len(versions) == 0 {
 		return nil, fmt.Errorf("read firmware versions: no version register is set")
+	}
+	for _, rule := range p.FirmwareScales {
+		if _, ok := versions[rule.Component]; !ok {
+			return nil, fmt.Errorf("read firmware versions: %s, which selects register scales, is not set", rule.Component)
+		}
 	}
 	return versions, nil
 }
@@ -64,4 +68,69 @@ func (c *SnapshotClient) Identity(ctx context.Context) (map[int]uint16, error) {
 		return nil, err
 	}
 	return registers, nil
+}
+
+// FirmwareScale replaces catalog scales from one firmware version on. Scales is keyed by a
+// metric's first register, as in rescaledMetrics.
+type FirmwareScale struct {
+	Component  string
+	MinVersion uint16
+	Scales     map[uint16]float64
+}
+
+// threePhaseFirmwareScales covers the energy counters, which count in 0.1 kWh before control
+// board firmware 0x1098 and in whole kWh from it on. The registers are the same, so reading
+// them at the wrong scale is off by exactly ten and looks plausible.
+//
+// Seen on one 30 kW unit: updating it from 0x1066 to 0x1135 turned lifetime load from
+// 132711.2 into 13271.1 at the old scale, while power integrated over a day matched the daily
+// counters at the old scale before it and at the new one after it. The exact version comes
+// from other owners: 0x1098 has the new scale (davidrapan/ha-solarman#782,
+// kbialek/deye-inverter-mqtt), a downgrade to 0x1095 brought the old one back (same issue),
+// and 0x1096 still had it (Lewa-Reka/esphome-deye-inverter#118). 0x1097 is unverified. The
+// generator counters read 0 on the 30 kW unit; kbialek/deye-inverter-mqtt lists them too.
+var threePhaseFirmwareScales = []FirmwareScale{{
+	Component:  "control_board",
+	MinVersion: 0x1098,
+	Scales: map[uint16]float64{
+		0x0202: 1, // battery charge today
+		0x0203: 1, // battery discharge today
+		0x0204: 1, // battery charge, lifetime
+		0x0206: 1, // battery discharge, lifetime
+		0x0208: 1, // grid import today
+		0x0209: 1, // grid export today
+		0x020A: 1, // grid import, lifetime
+		0x020C: 1, // grid export, lifetime
+		0x020E: 1, // load today
+		0x020F: 1, // load, lifetime
+		0x0211: 1, // PV today
+		0x0216: 1, // PV, lifetime
+		0x0218: 1, // generator today
+		0x0219: 1, // generator, lifetime
+	},
+}}
+
+// ForFirmware returns this profile with the scales the given firmware uses. Always call it
+// on the catalog profile, not on an earlier result: a downgrade has to restore the catalog.
+func (p Profile) ForFirmware(versions map[string]uint16) Profile {
+	for _, rule := range p.FirmwareScales {
+		if versions[rule.Component] >= rule.MinVersion {
+			p.Metrics = rescaledMetrics(p.Metrics, rule.Scales)
+		}
+	}
+	return p
+}
+
+// FirmwareScaledSeries lists the series that cannot be decoded without knowing the firmware.
+func (p Profile) FirmwareScaledSeries() []string {
+	var keys []string
+	for _, metric := range p.Metrics {
+		for _, rule := range p.FirmwareScales {
+			if _, ok := rule.Scales[metric.Registers[0]]; ok {
+				keys = append(keys, metric.SeriesKey())
+				break
+			}
+		}
+	}
+	return keys
 }

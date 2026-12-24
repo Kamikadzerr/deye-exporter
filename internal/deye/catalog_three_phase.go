@@ -20,6 +20,7 @@ var ThreePhaseHV = Profile{
 	ExtendedIdentity:    true,
 	RatedPowerRegisters: []int{0x0014, 0x0015},
 	FirmwareRegisters:   threePhaseFirmwareRegisters,
+	FirmwareScales:      threePhaseFirmwareScales,
 	Metrics:             threePhaseHVMetrics,
 	RegisterBlocks: [][2]int{
 		{0x0062, 0x0078},

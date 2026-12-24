@@ -121,7 +121,15 @@ A Modbus TCP response does not repeat the start register it answers, so a late r
 
 `RunPoller` polls on a ticker and only appends into an in-memory ring buffer. Gauge values are computed and set in `Publish()`, which runs **on each `/metrics` scrape** (`internal/exporter/http.go:19`). Changing a gauge's value from anywhere else breaks that contract.
 
-Firmware versions follow the same split: `refreshFirmware` rereads the identity block every five minutes, after a successful poll and on the poll loop's own goroutine, because `ModbusTCPReader` has no lock and is not safe for concurrent use. It must stay outside the snapshot: a failed firmware read may not fail a poll, change `deye_up`, or drop the last known version. A block whose device type does not fit the profile is rejected, since an inverter restarting after an update can answer with garbage.
+Firmware versions follow the same split: `refreshFirmware` rereads the identity block every five minutes, between a successful snapshot and its decoding, on the poll loop's own goroutine, because `ModbusTCPReader` has no lock and is not safe for concurrent use. It must stay outside the snapshot: a failed firmware read may not fail a poll, change `deye_up`, or drop the last known version. A block whose device type does not fit the profile is rejected, since an inverter restarting after an update can answer with garbage.
+
+### Scales can follow the firmware
+
+`Profile.FirmwareScales` lists scales that a firmware update changed. The catalog holds the older ones, and `Profile.ForFirmware` applies the rest. Today that is one rule: from control board `0x1098`, `ThreePhaseHV` energy counters are whole kWh, not 0.1 kWh. The evidence is in `firmware.go`; a new rule needs the same, including a unit seen on each side of the version.
+
+- A failed poll marks the firmware unconfirmed, and it is reread before the next reading is decoded. Do not move that check after `recordSuccess`: one counter value at the wrong scale looks like a reset and adds the lifetime total to every `increase()` across it.
+- While it is unconfirmed, only `FirmwareScaledSeries` are withheld. The rest of the snapshot is published.
+- `ForFirmware` always starts from the configured catalog, because Deye also downgrades units.
 
 ### All-or-nothing snapshots
 

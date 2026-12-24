@@ -157,6 +157,14 @@ version is the raw register in hex, which can differ from what Deye Cloud or the
 | `auxiliary_mcu` | not reported | `0x000D` |
 
 A component that reads as unset is omitted. When a read fails, the last known version stays.
+
+On three-phase units the version also selects a scale. From control board firmware `0x1098` on,
+every energy counter (`deye_daily_*` and `deye_total_*` in kWh) counts whole kWh instead of
+0.1 kWh, in the same registers. The exporter picks the scale from the running firmware and
+checks it again after any failed poll, before it records the next reading, so an update or a
+downgrade does not put a tenfold step into the counters. Until it can read the version it
+leaves out those counters and publishes everything else.
+
 To detect updates, use this metric and not the `firmware_control` and `firmware_comm` labels of
 `deye_inverter_info`: those are read once at startup, exist only on three-phase units, and hold
 `0x000D` and `0x0011`, which stayed the same on a 30 kW unit while `0x000F` and `0x0012` changed.
