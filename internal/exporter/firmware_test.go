@@ -321,3 +321,49 @@ func TestStartupFirmwareChoosesTheScale(t *testing.T) {
 		t.Errorf("lifetime load = %v after %d identity reads, want 132711 after none", last, source.identityReads)
 	}
 }
+
+// Battery current is averaged, unlike the counters. One poll without a confirmed firmware must
+// skip its sample, not empty the buffer: that would hide the current for a whole validation delay.
+func TestBatteryCurrentKeepsItsBufferWhileTheFirmwareIsUnconfirmed(t *testing.T) {
+	clock := &fakeClock{current: time.Unix(1_800_000_000, 0)}
+	registry := prometheus.NewRegistry()
+	exporter := newWithClock(registry, Config{
+		Profile: deye.SinglePhase12To16K, PollInterval: 5 * time.Second,
+		ValidationDelay: 15 * time.Second, MetricExpiration: 45 * time.Second,
+	}, clock.Now)
+	source := &inverterFake{
+		snapshot: completeProfileRegisters(deye.SinglePhase12To16K),
+		identity: map[int]uint16{0x0000: 0x0003, 0x000D: 0x9028},
+	}
+	source.snapshot[0x0036] = 10
+	pollWithCurrent := func(raw uint16) float64 {
+		t.Helper()
+		source.snapshot[0x00BF] = raw
+		pollAndScrape(t, exporter, registry, clock, source, 1)
+		value, ok := gatheredValue(t, registry, "deye_battery_current")
+		if !ok {
+			return -1
+		}
+		return value
+	}
+	pollWithCurrent(100)
+	pollWithCurrent(100)
+	if got := pollWithCurrent(100); got != 10 {
+		t.Fatalf("battery current = %v A before the failure, want 10", got)
+	}
+
+	source.snapshotErr = errors.New("timeout")
+	pollWithCurrent(100)
+	source.snapshotErr, source.identityErr = nil, errors.New("timeout")
+	if got := pollWithCurrent(9999); got != 10 {
+		t.Errorf("battery current = %v A while the firmware is unconfirmed, want the last confirmed 10", got)
+	}
+	if up, _ := gatheredValue(t, registry, "deye_up"); up != 1 {
+		t.Errorf("deye_up = %v, want 1: a failed firmware read is not a failed poll", up)
+	}
+
+	source.identityErr = nil
+	if got := pollWithCurrent(400); got != 20 {
+		t.Errorf("battery current = %v A on the first confirmed poll, want 20, the average of 10, 10 and 40", got)
+	}
+}
