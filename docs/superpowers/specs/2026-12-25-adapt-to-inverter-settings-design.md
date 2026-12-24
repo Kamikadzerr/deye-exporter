@@ -1,6 +1,7 @@
 # Adapt to the inverter's settings, record their changes, and publish the dashboards
 
-Status: draft for the owner's approval. Nothing here is built yet.
+Status: reviewed by the owner on 2026-12-25, with two changes: the detail dashboard keeps Grafana's v2
+format, and the generator script may stay local. Nothing here is built yet.
 
 ## Why
 
@@ -129,8 +130,8 @@ the sample value and not a label, so a register that changes often costs nothing
 ## Part 3: dashboards in this repository
 
 The three dashboards move to `dashboards/`, with a short README on importing them. This repository
-becomes their only source. The script that once generated the panels is retired, and the JSON files
-are edited directly.
+becomes their only source, and the JSON files are edited directly. The script that once generated the
+panels is not needed for this. It may stay on the owner's computer and is not published.
 
 Releases get version tags, starting with `v0.2.0`. The deployment names one version and uses both
 the image and the dashboards of that version, instead of `latest`, so the two always match.
@@ -149,13 +150,17 @@ the image and the dashboards of that version, instead of `latest`, so the two al
 
 - The data source becomes a choice on the dashboard, of the type Prometheus. VictoriaMetrics works
   through that type too. The owner's deployment gets one such data source next to the present one.
-- The detail dashboard is converted from Grafana's new v2 format to the classic one that the other
-  two use, so that older Grafana versions can import it. It uses only rows and grids, so nothing
-  is lost.
+- The dashboards keep their present formats, and the README states what each one needs:
+
+  | Dashboard | Format | Grafana |
+  | --- | --- | --- |
+  | Inverter detail | v2 (`dashboard.grafana.app/v2`) | 13 or newer |
+  | Fleet, Exporter health | classic | the oldest version that passes the import test below |
+
 - All queries use plain PromQL. One panel, the battery time estimate, uses VictoriaMetrics-only
   functions today and is rewritten.
-- The README states the oldest Grafana version that was tested and the `site` and `job` labels the
-  dashboards expect, with a scrape example that uses invented names.
+- The README also states the `site` and `job` labels the dashboards expect, with a scrape example that
+  uses invented names.
 
 **No private data**
 
@@ -191,8 +196,10 @@ accept that this point stays open.
 - A read-only live run next to the deployed exporters on all three units. Only the metrics named in
   this document may appear or disappear. The loggers accept a second client, but earlier test runs
   cost the deployed exporter one poll, so each run stays under a minute.
-- The dashboards are imported into a fresh Grafana with Prometheus and with VictoriaMetrics, using
-  invented data. Every query must run without an error on both.
+- The dashboards are imported into a fresh Grafana 13 with Prometheus and with VictoriaMetrics, using
+  invented data. Every query must run without an error on both. The two classic ones are also
+  imported into Grafana 12 and 11 to find their oldest working version.
+- The privacy check reads both formats.
 
 **What is known today**
 
