@@ -227,11 +227,13 @@ func TestNewThreePhaseFirmwareRescalesEveryEnergyCounterAndNothingElse(t *testin
 	}
 }
 
-func TestSinglePhaseScalesDoNotDependOnFirmware(t *testing.T) {
-	for _, profile := range []Profile{SinglePhase, SinglePhase12To16K} {
-		if series := profile.FirmwareScaledSeries(); len(series) != 0 {
-			t.Errorf("%s declares firmware dependent series %v", profile.Name, series)
-		}
+// These series are withheld while the firmware is unknown, so the list must stay exact.
+func TestSinglePhaseFirmwareDependentSeries(t *testing.T) {
+	if series := SinglePhase.FirmwareScaledSeries(); len(series) != 0 {
+		t.Errorf("single-phase declares firmware dependent series %v", series)
+	}
+	if series := SinglePhase12To16K.FirmwareScaledSeries(); !slices.Equal(series, []string{"deye_battery_current"}) {
+		t.Errorf("single-phase-12-16k declares firmware dependent series %v, want only deye_battery_current", series)
 	}
 }
 

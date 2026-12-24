@@ -86,7 +86,8 @@ and larger units report grid, CT and load power (`0x00A7`-`0x00AB`, `0x00B0`-`0x
 10 W and battery current (`0x00BF`) in 0.1 A. Through the smaller map those read ten times
 too small and still pass every plausibility check except V×I≈P, which is how it was found.
 `MinRatedPowerW`/`MaxRatedPowerW` split them at 12 kW, and an unreadable rating falls back
-to `single-phase` with a warning. `TestProfilesSharingADeviceTypeAreSeparatedByRating`
+to `single-phase` with a warning. The split only sets the default scale: `0x0036` overrides
+it (see "Scales can follow the firmware"). `TestProfilesSharingADeviceTypeAreSeparatedByRating`
 enforces the split for any future pair. The larger profile's PV scales are unverified (the
 verified unit has no panels); confirm them with V×I≈P before trusting them.
 
@@ -125,7 +126,9 @@ Firmware versions follow the same split: `refreshFirmware` rereads the identity 
 
 ### Scales can follow the firmware
 
-`Profile.FirmwareScales` lists scales that a firmware update changed. The catalog holds the older ones, and `Profile.ForFirmware` applies the rest. Today that is one rule: from control board `0x1098`, `ThreePhaseHV` energy counters are whole kWh, not 0.1 kWh. The evidence is in `firmware.go`; a new rule needs the same, including a unit seen on each side of the version.
+`Profile.FirmwareScales` lists scales that only some firmware versions use. The catalog holds the default, and `Profile.ForFirmware` applies the rest. There are two rules: from control board `0x1098`, `ThreePhaseHV` energy counters are whole kWh, not 0.1 kWh; and on `SinglePhase12To16K`, control board `0x9000`-`0x9026` reports battery current in 0.01 A, not 0.1 A. The evidence is next to each rule; a new one needs the same, including a unit seen on each side of the version. On single-phase units the first digit of the version is the model, so bound a rule there with `BeforeVersion`.
+
+Prefer a register that states the scale over a version. Single-phase units give the step of their AC power registers in `0x0036` (1 or 10 W), and `UnitScales` applies it per snapshot, over the rating-based default. A firmware rule wins over it for the registers it names.
 
 - A failed poll marks the firmware unconfirmed, and it is reread before the next reading is decoded. Do not move that check after `recordSuccess`: one counter value at the wrong scale looks like a reset and adds the lifetime total to every `increase()` across it.
 - While it is unconfirmed, only `FirmwareScaledSeries` are withheld. The rest of the snapshot is published.

@@ -3,6 +3,7 @@ package deye
 import (
 	"context"
 	"fmt"
+	"maps"
 )
 
 // The two families keep firmware versions in different identity registers. The same address
@@ -70,12 +71,18 @@ func (c *SnapshotClient) Identity(ctx context.Context) (map[int]uint16, error) {
 	return registers, nil
 }
 
-// FirmwareScale replaces catalog scales from one firmware version on. Scales is keyed by a
-// metric's first register, as in rescaledMetrics.
+// FirmwareScale replaces catalog scales for the versions in [MinVersion, BeforeVersion); a
+// zero BeforeVersion means no upper end. Scales is keyed by a metric's first register, as in
+// rescaledMetrics.
 type FirmwareScale struct {
-	Component  string
-	MinVersion uint16
-	Scales     map[uint16]float64
+	Component     string
+	MinVersion    uint16
+	BeforeVersion uint16
+	Scales        map[uint16]float64
+}
+
+func (s FirmwareScale) applies(version uint16) bool {
+	return version >= s.MinVersion && (s.BeforeVersion == 0 || version < s.BeforeVersion)
 }
 
 // threePhaseFirmwareScales covers the energy counters, which count in 0.1 kWh before control
@@ -112,13 +119,27 @@ var threePhaseFirmwareScales = []FirmwareScale{{
 
 // ForFirmware returns this profile with the scales the given firmware uses. Always call it
 // on the catalog profile, not on an earlier result: a downgrade has to restore the catalog.
+// A firmware rule is more specific than the power unit, so it also overrides UnitScales.
 func (p Profile) ForFirmware(versions map[string]uint16) Profile {
 	for _, rule := range p.FirmwareScales {
-		if versions[rule.Component] >= rule.MinVersion {
+		if rule.applies(versions[rule.Component]) {
 			p.Metrics = rescaledMetrics(p.Metrics, rule.Scales)
+			p.UnitScales = withoutScales(p.UnitScales, rule.Scales)
 		}
 	}
 	return p
+}
+
+// withoutScales copies unit scales, leaving out the registers in overridden.
+func withoutScales(unitScales map[uint16]map[uint16]float64, overridden map[uint16]float64) map[uint16]map[uint16]float64 {
+	kept := make(map[uint16]map[uint16]float64, len(unitScales))
+	for unit, scales := range unitScales {
+		kept[unit] = maps.Clone(scales)
+		for register := range overridden {
+			delete(kept[unit], register)
+		}
+	}
+	return kept
 }
 
 // FirmwareScaledSeries lists the series that cannot be decoded without knowing the firmware.

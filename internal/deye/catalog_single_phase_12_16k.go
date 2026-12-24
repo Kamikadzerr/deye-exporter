@@ -18,7 +18,7 @@ import "slices"
 // protocol version, 0x000B and 0x000D as the control board firmware, and 0x000E as the
 // comm board firmware. Deye Cloud lists the unit's DSP version as 1514. Deye has changed scales between releases without notice:
 // on a SUN-16K, battery current went from 0.01 A to 0.1 A when the control board moved
-// from 0x9022 to 0x9027 (StephanJoubert/home_assistant_solarman#651). After a firmware
+// from 0x9022 to 0x9027 (see singlePhase12To16KFirmwareScales). After a firmware
 // update, recheck the scales with V*I against power before trusting the values.
 var SinglePhase12To16K = Profile{
 	Name:                "single-phase-12-16k",
@@ -27,6 +27,8 @@ var SinglePhase12To16K = Profile{
 	ExtendedIdentity:    false,
 	RatedPowerRegisters: []int{singlePhaseRatedPowerLowReg, singlePhaseRatedPowerHighReg},
 	FirmwareRegisters:   singlePhaseFirmwareRegisters,
+	FirmwareScales:      singlePhase12To16KFirmwareScales,
+	UnitScales:          singlePhaseUnitScales,
 	MinRatedPowerW:      singlePhaseLargeRatingW,
 	Metrics: withoutMetrics(
 		rescaledMetrics(singlePhaseMetrics, singlePhase12To16KScales),
@@ -35,8 +37,21 @@ var SinglePhase12To16K = Profile{
 	RegisterBlocks: SinglePhase.RegisterBlocks,
 }
 
+// singlePhase12To16KFirmwareScales covers battery current on a 16 kW SG01LP1, which went from
+// 0.01 A to 0.1 A when its control board moved from 0x9022 to 0x9027 (StephanJoubert/
+// home_assistant_solarman#651). 0x9023 to 0x9026 are unverified and get the older scale. The
+// first digit stands for the model, not the release (0x3... on 5 kW units, 0x6... on 8 kW,
+// 0xB... on the SG02LP1), so the rule stops at this model's own versions.
+var singlePhase12To16KFirmwareScales = []FirmwareScale{{
+	Component:     "control_board",
+	MinVersion:    0x9000,
+	BeforeVersion: 0x9027,
+	Scales:        map[uint16]float64{0x00BF: 0.01},
+}}
+
 // singlePhase12To16KScales lists every register whose scale differs from the SG04LP1 map
-// on these units. Each was verified on a live 16 kW unit, on the firmware listed on
+// on these units. They apply to any single-phase unit that reports 10 W steps, and to units
+// of this size that do not report the step (see singlePhaseUnitScales). Each was verified on a live 16 kW unit, on the firmware listed on
 // SinglePhase12To16K, against Deye Cloud and against relations that hold whatever the map
 // says: grid V*I equals grid power, grid minus load equals the inverter's own draw, the
 // external CT mirrors the grid, and battery V*I equals battery power. The L2 registers

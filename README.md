@@ -89,11 +89,11 @@ inverter is rated 16000 W, but profile "single-phase" covers below 12000 W; its 
 current registers would be read at the wrong scale. Use -profile auto or a matching profile
 ```
 
-The split is measured at its ends only: an 8 kW unit at the smaller scale and a 16 kW unit
-at the larger one. The 12 kW boundary follows Deye documenting the 12, 14 and 16 kW units
-as one family, and is unverified on a 12 or 14 kW unit. If yours reads wrong, compare grid
-voltage × grid current with `deye_total_grid_power`: a factor of ten means the boundary is
-wrong for that model. Please report it.
+The rating only sets the default. Most units state the step of their power registers in
+register `0x0036`, 1 W or 10 W, and the exporter follows that in every snapshot, whatever the
+rating: some 10 kW units use 10 W steps, and a firmware update can change the step of an
+existing unit. If yours reads wrong anyway, compare grid voltage × grid current with
+`deye_total_grid_power` and please report a factor of ten.
 
 The PV power, voltage and current registers of `single-phase-12-16k` keep the smaller
 units' scale. They are not yet verified on a unit with panels connected.
@@ -158,12 +158,17 @@ version is the raw register in hex, which can differ from what Deye Cloud or the
 
 A component that reads as unset is omitted. When a read fails, the last known version stays.
 
-On three-phase units the version also selects a scale. From control board firmware `0x1098` on,
-every energy counter (`deye_daily_*` and `deye_total_*` in kWh) counts whole kWh instead of
-0.1 kWh, in the same registers. The exporter picks the scale from the running firmware and
+On some units the version also selects a scale. On `single-phase-12-16k`, control board
+firmware `0x9000` to `0x9026` reports `deye_battery_current` in 0.01 A instead of 0.1 A.
+
+On three-phase units, from control board firmware `0x1098` on, every energy counter
+(`deye_daily_*` and `deye_total_*` in kWh) counts whole kWh instead of 0.1 kWh, in the same
+registers.
+
+The exporter picks the scale from the running firmware and
 checks it again after any failed poll, before it records the next reading, so an update or a
 downgrade does not put a tenfold step into the counters. Until it can read the version it
-leaves out those counters and publishes everything else.
+leaves out the series that depend on it and publishes everything else.
 
 To detect updates, use this metric and not the `firmware_control` and `firmware_comm` labels of
 `deye_inverter_info`: those are read once at startup, exist only on three-phase units, and hold

@@ -40,7 +40,7 @@ func TestSnapshotReadsExpectedChunks(t *testing.T) {
 	if reader.calls != 4 {
 		t.Fatalf("Read calls = %d, want 4", reader.calls)
 	}
-	for _, address := range []int{0x003F, 0x0070, 0x0096, 0x00F9, 0x00FA, 0x0117, 0x0138, 0x0143} {
+	for _, address := range []int{0x0036, 0x0070, 0x0096, 0x00F9, 0x00FA, 0x0117, 0x0138, 0x0143} {
 		if _, ok := registers[address]; !ok {
 			t.Errorf("snapshot missing register 0x%04X", address)
 		}
