@@ -2,6 +2,7 @@ package deye
 
 import (
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 )
@@ -66,6 +67,10 @@ type Profile struct {
 	// acPowerUnitRegister: unit, then a metric's first register, then its scale. A unit that
 	// is not listed leaves the catalog scale in place.
 	UnitScales map[uint16]map[uint16]float64
+	// GridTypesWithoutL2 are the values of gridTypeRegister that mean the installation has one
+	// live wire. DecodeAll then leaves the L2 series out instead of publishing a constant 0.
+	// Nil means the profile always has L2.
+	GridTypesWithoutL2 []uint16
 	// MinRatedPowerW and MaxRatedPowerW bound, as the half-open range [min, max), the
 	// ratings whose register scaling this catalog matches. Zero means unbounded. They
 	// choose between profiles that share a device type, and reject a forced profile on
@@ -101,6 +106,12 @@ func (p Profile) FitsRating(ratedPowerW float64) bool {
 		return false
 	}
 	return true
+}
+
+// hasNoL2 needs the register to be there: a missing one would otherwise read as grid type 0.
+func (p Profile) hasNoL2(registers map[int]uint16) bool {
+	gridType, ok := registers[gridTypeRegister]
+	return ok && slices.Contains(p.GridTypesWithoutL2, gridType)
 }
 
 func (p Profile) describeRatingRange() string {

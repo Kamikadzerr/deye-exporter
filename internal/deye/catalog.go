@@ -112,6 +112,12 @@ const (
 	// "AC power ratio" in Deye's single-phase document V119). It reads 1 on the 8 kW unit and
 	// 10 on the 16 kW one. Some units leave it at 0.
 	acPowerUnitRegister = 0x0036
+
+	// gridTypeRegister holds the Grid Type setting (register 286 in Deye's single-phase document
+	// V119): 0 single-phase, 1 split-phase 120/240 V, 2 two legs of three-phase 120/208 V,
+	// 3 single-phase 120 V. It reads 0 on the 8 kW and the 16 kW unit, both on 230 V, where
+	// every L2 register has only ever read 0. The other values rest on the document alone.
+	gridTypeRegister = 0x011E
 )
 
 // singlePhaseUnitScales follows the unit the inverter states, because neither the rating nor
@@ -132,6 +138,10 @@ var singlePhaseUnitScales = map[uint16]map[uint16]float64{
 	10: singlePhase12To16KScales,
 }
 
+// singlePhaseGridTypesWithoutL2 lists the grid types with one live wire. An undocumented value
+// is not listed, so it keeps L2: a needless zero is better than a hidden leg.
+var singlePhaseGridTypesWithoutL2 = []uint16{0, 3}
+
 // SinglePhase is the low-voltage single-phase hybrid map used by the SUN-*-SG04LP1
 // family. It is the historical default, and the fallback when a single-phase unit's
 // rating cannot be read.
@@ -147,12 +157,13 @@ var SinglePhase = Profile{
 	RatedPowerRegisters: []int{singlePhaseRatedPowerLowReg, singlePhaseRatedPowerHighReg},
 	FirmwareRegisters:   singlePhaseFirmwareRegisters,
 	UnitScales:          singlePhaseUnitScales,
+	GridTypesWithoutL2:  singlePhaseGridTypesWithoutL2,
 	MaxRatedPowerW:      singlePhaseLargeRatingW,
 	Metrics:             singlePhaseMetrics,
 	RegisterBlocks: [][2]int{
 		{0x0036, 0x0070}, // from acPowerUnitRegister
 		{0x0096, 0x00F9},
-		{0x00FA, 0x0117},
+		{0x00FA, 0x011E}, // to gridTypeRegister
 		{0x0138, 0x0143},
 	},
 }

@@ -3,11 +3,16 @@ package deye
 import "fmt"
 
 // DecodeAll decodes every metric of the profile. The unit register is part of the snapshot, so
-// the scales it selects always belong to the values next to it.
+// the scales it selects always belong to the values next to it. L2 is left out where the
+// inverter says it has none.
 func DecodeAll(profile Profile, registers map[int]uint16) (map[string]float64, error) {
 	values := make(map[string]float64, len(profile.Metrics))
 	unitScales := profile.UnitScales[registers[acPowerUnitRegister]]
+	hideL2 := profile.hasNoL2(registers)
 	for _, metric := range profile.Metrics {
+		if hideL2 && metric.Labels["phase"] == "l2" {
+			continue
+		}
 		if scale, ok := unitScales[metric.Registers[0]]; ok {
 			metric.Scale = scale
 		}

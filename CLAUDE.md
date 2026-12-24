@@ -43,8 +43,9 @@ Four packages, one direction of dependency: `cmd/deye-exporter` → `internal/{c
 ### Phase and PV string are labels, not name suffixes
 
 `deye_grid_voltage{phase="l1"}`, `deye_pv_power{string="1"}` — one metric name, several
-series. That is what lets a single dashboard panel render two phases on a split-phase unit
-and three on a three-phase one without profile-specific queries. Consequences:
+series. That is what lets a single dashboard panel render one phase on a single-phase unit,
+two on a split-phase one and three on a three-phase one without profile-specific queries.
+Consequences:
 
 - `Metric.SeriesKey()` (not `Metric.Name`) keys every map in `internal/exporter` and the
   result of `DecodeAll`. Name alone is no longer unique.
@@ -53,6 +54,9 @@ and three on a three-phase one without profile-specific queries. Consequences:
 - `phase` is `l1`/`l2`/`l3`, or `combined` where one register covers the whole output
   (single-phase `deye_load_voltage`). Do not invent new phase spellings — the dashboards
   legend on `{{phase}}` and a fourth value would silently look like a new phase.
+- A single-phase profile catalogs `l2`, but `DecodeAll` leaves it out when the unit's Grid Type
+  (`0x011E`) has one live wire (`GridTypesWithoutL2`). Decide this on the setting, never on L2
+  reading 0: a split-phase unit also reads 0 on a leg during an outage.
 
 ### A wrong profile is silent, so it is checked
 

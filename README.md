@@ -124,14 +124,17 @@ Select a matching -profile
 ### Labels
 
 Quantities measured per AC phase or per PV string are one metric with a label, not several
-metric names. A single panel therefore renders two series on a split-phase inverter and
-three on a three-phase one, with no profile-specific queries:
+metric names. A single panel therefore renders one series on a single-phase installation, two
+on a split-phase one and three on a three-phase one, with no profile-specific queries:
 
 ```promql
 deye_grid_voltage{site="site-b"}     # phase="l1", "l2", "l3"
-deye_grid_voltage{site="main"}       # phase="l1", "l2"
+deye_grid_voltage{site="main"}       # phase="l1", and "l2" if split-phase
 deye_pv_power{site="site-b"}         # string="1".."4"
 ```
+
+Single-phase inverters state in their Grid Type setting (register `0x011E`) whether they have
+one live wire or two. With one, the `l2` series are not published.
 
 `phase` is `l1`/`l2`/`l3`, or `combined` where the hardware reports one value for the whole
 output rather than per phase (single-phase `deye_load_voltage`). `string` is the MPPT index.
