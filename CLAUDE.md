@@ -31,8 +31,9 @@ Four packages, one direction of dependency: `cmd/deye-exporter` → `internal/{c
 
 - `internal/deye/profile.go` — `Profile` binds a catalog to its register blocks and the device-type values it decodes, plus `Identity`/`ResolveProfile` for auto-detection.
 - `internal/deye/catalog.go` — types, helpers, and the 84-metric `SinglePhase` profile.
-- `internal/deye/catalog_single_phase_12_16k.go` — `SinglePhase12To16K`: the single-phase catalog with the scales that differ on 12 kW and larger units, derived by `rescaledMetrics`.
+- `internal/deye/catalog_single_phase_12_16k.go` — `SinglePhase12To16K`: the single-phase catalog with the scales that differ on 12 kW and larger units, derived by `rescaledMetrics` and `withoutMetrics`.
 - `internal/deye/catalog_three_phase.go` — the 70-metric `ThreePhaseHV` profile.
+- `internal/deye/firmware.go` — per-family firmware registers and `SnapshotClient.Identity`, which rereads the identity block for `deye_inverter_firmware_info`.
 - `internal/deye/client.go` — `RegisterReader` (the transport seam) and `SnapshotClient`, which reads the profile's blocks in ≤100-register chunks through it. `NewReader` is the Solarman V5 transport over `github.com/snowirbis/solarman`.
 - `internal/deye/modbus_tcp.go` — `ModbusTCPReader`, the stdlib-only Modbus TCP transport, plus the `Transport*` names and `DefaultPort`. `main` picks the reader from `-transport`; nothing above the reader knows which one is in use.
 - `internal/deye/decoder.go` — pure register-map → `map[string]float64`.
@@ -80,14 +81,23 @@ The rating is the exception: each profile names its own location in
 `0x0014`/`0x0015`; single-phase keeps it at `0x0010`/`0x0011`, verified on an 8 kW and a
 16 kW unit.
 
-The two single-phase profiles share device type `0x0003` and differ only in scale: 12 kW
+The two single-phase profiles share device type `0x0003` and differ in scale: 12 kW
 and larger units report grid, CT and load power (`0x00A7`-`0x00AB`, `0x00B0`-`0x00B2`) in
 10 W and battery current (`0x00BF`) in 0.1 A. Through the smaller map those read ten times
 too small and still pass every plausibility check except V×I≈P, which is how it was found.
 `MinRatedPowerW`/`MaxRatedPowerW` split them at 12 kW, and an unreadable rating falls back
-to `single-phase` with a warning. `TestProfilesSharingADeviceTypeAreSeparatedByRating`
+to `single-phase` with a warning. The split only sets the default scale: `0x0036` overrides
+it (see "Scales can follow the firmware"). `TestProfilesSharingADeviceTypeAreSeparatedByRating`
 enforces the split for any future pair. The larger profile's PV scales are unverified (the
 verified unit has no panels); confirm them with V×I≈P before trusting them.
+
+The larger profile also leaves out `deye_dc_temperature`, listed in
+`singlePhase12To16KOmitted`. Its register `0x005A` reads a constant raw 495 (−50.5 °C) on
+the verified 16 kW unit, and Deye Cloud shows the same value. The catalog file records the
+firmware that was checked (control board `0x9028`, comm board `0xC382`) and a TODO to
+recheck `0x005A` on newer firmware. Scales are firmware-dependent: one SUN-16K's battery
+current changed tenfold in a control-board update. Rerun the V×I≈P checks after a firmware
+change before trusting the values.
 
 Scales differ between the low- and high-voltage three-phase variants (battery voltage
 ×0.01 vs ×0.1, battery and per-string PV power ×1 vs ×10). Both are self-consistent under
@@ -112,6 +122,18 @@ A Modbus TCP response does not repeat the start register it answers, so a late r
 
 `RunPoller` polls on a ticker and only appends into an in-memory ring buffer. Gauge values are computed and set in `Publish()`, which runs **on each `/metrics` scrape** (`internal/exporter/http.go:19`). Changing a gauge's value from anywhere else breaks that contract.
 
+Firmware versions follow the same split: `refreshFirmware` rereads the identity block every five minutes, between a successful snapshot and its decoding, on the poll loop's own goroutine, because `ModbusTCPReader` has no lock and is not safe for concurrent use. It must stay outside the snapshot: a failed firmware read may not fail a poll, change `deye_up`, or drop the last known version. A block whose device type does not fit the profile is rejected, since an inverter restarting after an update can answer with garbage.
+
+### Scales can follow the firmware
+
+`Profile.FirmwareScales` lists scales that only some firmware versions use. The catalog holds the default, and `Profile.ForFirmware` applies the rest. There are two rules: from control board `0x1098`, `ThreePhaseHV` energy counters are whole kWh, not 0.1 kWh; and on `SinglePhase12To16K`, control board `0x9000`-`0x9026` reports battery current in 0.01 A, not 0.1 A. The evidence is next to each rule; a new one needs the same, including a unit seen on each side of the version. On single-phase units the first digit of the version is the model, so bound a rule there with `BeforeVersion`.
+
+Prefer a register that states the scale over a version. Single-phase units give the step of their AC power registers in `0x0036` (1 or 10 W), and `UnitScales` applies it per snapshot, over the rating-based default. A firmware rule wins over it for the registers it names.
+
+- A failed poll marks the firmware unconfirmed, and it is reread before the next reading is decoded. Do not move that check after `recordSuccess`: one counter value at the wrong scale looks like a reset and adds the lifetime total to every `increase()` across it.
+- While it is unconfirmed, only `FirmwareScaledSeries` are withheld. The rest of the snapshot is published.
+- `ForFirmware` always starts from the configured catalog, because Deye also downgrades units.
+
 ### All-or-nothing snapshots
 
 `readAll` discards the entire snapshot if any block errors *or* returns fewer registers than requested; `DecodeAll` fails the whole snapshot if any single metric's register is missing. There is no partial publish. A newly added metric whose register the device doesn't answer will silently kill every metric.
@@ -124,7 +146,7 @@ A Modbus TCP response does not repeat the start register it answers, so a late r
 
 ## Conventions
 
-- **Adding or changing a metric** means three coordinated edits in the profile you are touching: the entry in its catalog file, an address inside one of that profile's `RegisterBlocks` (`catalog_test.go` fails otherwise), and its pinned count in `catalog_test.go` (84 single-phase, 84 single-phase-12-16k, 70 three-phase). `SinglePhase12To16K` is derived from the single-phase catalog, so a single-phase metric lands in both; a register whose scale differs on the larger units goes in `singlePhase12To16KScales` and its test, with the V×I≈P evidence. Adding a labelled series also means matching label keys across every metric of that name.
+- **Adding or changing a metric** means three coordinated edits in the profile you are touching: the entry in its catalog file, an address inside one of that profile's `RegisterBlocks` (`catalog_test.go` fails otherwise), and its pinned count in `catalog_test.go` (84 single-phase, 83 single-phase-12-16k, 70 three-phase). `SinglePhase12To16K` is derived from the single-phase catalog, so a single-phase metric lands in both unless it is listed in `singlePhase12To16KOmitted` (with the evidence that the larger units do not report it); a register whose scale differs on the larger units goes in `singlePhase12To16KScales` and its test, with the V×I≈P evidence. Adding a labelled series also means matching label keys across every metric of that name.
 - Register addresses are always hex-literal and 4-wide: `0x00BA`.
 - Identifiers are spelled out, not abbreviated — `response`, `registers`, `definition`, `discoveryCancel`. Single letters appear only as method receivers. Match this; it is consistent across the whole codebase.
 - Tests are stdlib-only table/fake style. No testify, no mocking framework. Inject a clock via `newWithClock` and a transport via `NewSnapshotClientWithReader`.

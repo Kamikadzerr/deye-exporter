@@ -40,6 +40,10 @@ func (s *queuedSource) Snapshot(context.Context) (map[int]uint16, error) {
 	return value, nil
 }
 
+func (s *queuedSource) Identity(context.Context) (map[int]uint16, error) {
+	return nil, errors.New("queuedSource has no identity")
+}
+
 func completeRegisters(pvPower, dailyProduction uint16) map[int]uint16 {
 	registers := completeProfileRegisters(deye.SinglePhase)
 	registers[0x00BA] = pvPower // deye_pv_power{string="1"}
@@ -122,7 +126,7 @@ func TestBatteryLimitMetricsPublish(t *testing.T) {
 			for address, value := range test.registers {
 				registers[address] = value
 			}
-			if err := exporter.Poll(context.Background(), &queuedSource{registers: []map[int]uint16{registers}}); err != nil {
+			if err := exporter.Poll(context.Background(), &queuedSource{registers: []map[int]uint16{registers}}, quietLogger()); err != nil {
 				t.Fatalf("Poll() error = %v", err)
 			}
 			exporter.Publish()
@@ -149,7 +153,7 @@ func TestBufferPublishAndExpiration(t *testing.T) {
 	}}
 
 	for index := 0; index < 2; index++ {
-		if err := exporter.Poll(context.Background(), source); err != nil {
+		if err := exporter.Poll(context.Background(), source, quietLogger()); err != nil {
 			t.Fatalf("Poll() error = %v", err)
 		}
 		exporter.Publish()
@@ -158,7 +162,7 @@ func TestBufferPublishAndExpiration(t *testing.T) {
 		}
 		clock.current = clock.current.Add(5 * time.Second)
 	}
-	if err := exporter.Poll(context.Background(), source); err != nil {
+	if err := exporter.Poll(context.Background(), source, quietLogger()); err != nil {
 		t.Fatalf("Poll() error = %v", err)
 	}
 	exporter.Publish()
@@ -206,7 +210,7 @@ func TestMetricRepublishesOnlyAfterBufferRefills(t *testing.T) {
 	source := &queuedSource{registers: []map[int]uint16{completeRegisters(10, 10)}}
 
 	for index := 0; index < 3; index++ {
-		if err := exporter.Poll(context.Background(), source); err != nil {
+		if err := exporter.Poll(context.Background(), source, quietLogger()); err != nil {
 			t.Fatalf("Poll() error = %v", err)
 		}
 		clock.current = clock.current.Add(5 * time.Second)
@@ -223,7 +227,7 @@ func TestMetricRepublishesOnlyAfterBufferRefills(t *testing.T) {
 	}
 
 	for index := 0; index < 2; index++ {
-		if err := exporter.Poll(context.Background(), source); err != nil {
+		if err := exporter.Poll(context.Background(), source, quietLogger()); err != nil {
 			t.Fatalf("Poll() error = %v", err)
 		}
 		exporter.Publish()
@@ -232,7 +236,7 @@ func TestMetricRepublishesOnlyAfterBufferRefills(t *testing.T) {
 		}
 		clock.current = clock.current.Add(5 * time.Second)
 	}
-	if err := exporter.Poll(context.Background(), source); err != nil {
+	if err := exporter.Poll(context.Background(), source, quietLogger()); err != nil {
 		t.Fatalf("Poll() error = %v", err)
 	}
 	exporter.Publish()
@@ -256,7 +260,7 @@ func TestConcurrentPollPublishCleanup(t *testing.T) {
 		go func() {
 			defer wait.Done()
 			for iteration := 0; iteration < 20; iteration++ {
-				_ = exporter.Poll(context.Background(), source)
+				_ = exporter.Poll(context.Background(), source, quietLogger())
 				exporter.Publish()
 				exporter.Cleanup()
 			}
@@ -291,7 +295,7 @@ func TestPollFailureMarksNotReady(t *testing.T) {
 	exporter := newWithClock(registry, Config{Profile: deye.SinglePhase,
 		PollInterval: 5 * time.Second, ValidationDelay: 15 * time.Second, MetricExpiration: 45 * time.Second}, clock.Now)
 	source := &queuedSource{err: errors.New("offline")}
-	if err := exporter.Poll(context.Background(), source); err == nil {
+	if err := exporter.Poll(context.Background(), source, quietLogger()); err == nil {
 		t.Fatal("Poll() error = nil")
 	}
 	if exporter.Ready() {
@@ -314,7 +318,7 @@ func TestPollFailsWhenSnapshotIsMissingARegister(t *testing.T) {
 	delete(incomplete, 0x00BA)
 	source := &queuedSource{registers: []map[int]uint16{incomplete}}
 
-	err := exporter.Poll(context.Background(), source)
+	err := exporter.Poll(context.Background(), source, quietLogger())
 	if err == nil || !strings.Contains(err.Error(), "missing register 0x00BA") {
 		t.Fatalf("Poll() error = %v, want missing register error", err)
 	}
@@ -334,11 +338,11 @@ func TestReadyToleratesTransientFailureUntilDataExpires(t *testing.T) {
 	exporter := newWithClock(registry, Config{Profile: deye.SinglePhase,
 		PollInterval: 5 * time.Second, ValidationDelay: 15 * time.Second, MetricExpiration: 45 * time.Second}, clock.Now)
 
-	if err := exporter.Poll(context.Background(), &queuedSource{registers: []map[int]uint16{completeRegisters(1, 1)}}); err != nil {
+	if err := exporter.Poll(context.Background(), &queuedSource{registers: []map[int]uint16{completeRegisters(1, 1)}}, quietLogger()); err != nil {
 		t.Fatalf("Poll() error = %v", err)
 	}
 	clock.current = clock.current.Add(5 * time.Second)
-	if err := exporter.Poll(context.Background(), &queuedSource{err: errors.New("offline")}); err == nil {
+	if err := exporter.Poll(context.Background(), &queuedSource{err: errors.New("offline")}, quietLogger()); err == nil {
 		t.Fatal("Poll() error = nil, want failure")
 	}
 	if !exporter.Ready() {
@@ -360,10 +364,10 @@ func TestPollsTotalCountsBothResults(t *testing.T) {
 	exporter := newWithClock(registry, Config{Profile: deye.SinglePhase,
 		PollInterval: 5 * time.Second, ValidationDelay: 15 * time.Second, MetricExpiration: 45 * time.Second}, clock.Now)
 
-	if err := exporter.Poll(context.Background(), &queuedSource{registers: []map[int]uint16{completeRegisters(1, 1)}}); err != nil {
+	if err := exporter.Poll(context.Background(), &queuedSource{registers: []map[int]uint16{completeRegisters(1, 1)}}, quietLogger()); err != nil {
 		t.Fatalf("Poll() error = %v", err)
 	}
-	if err := exporter.Poll(context.Background(), &queuedSource{err: errors.New("offline")}); err == nil {
+	if err := exporter.Poll(context.Background(), &queuedSource{err: errors.New("offline")}, quietLogger()); err == nil {
 		t.Fatal("Poll() error = nil, want failure")
 	}
 	if got := labeledCounter(t, registry, "deye_exporter_polls_total", "success"); got != 1 {
@@ -392,7 +396,7 @@ func TestHealthAndReadinessHandlers(t *testing.T) {
 		t.Fatalf("initial readiness status = %d", ready.Code)
 	}
 
-	if err := exporter.Poll(context.Background(), &queuedSource{registers: []map[int]uint16{completeRegisters(1, 1)}}); err != nil {
+	if err := exporter.Poll(context.Background(), &queuedSource{registers: []map[int]uint16{completeRegisters(1, 1)}}, quietLogger()); err != nil {
 		t.Fatalf("Poll() error = %v", err)
 	}
 	ready = httptest.NewRecorder()
@@ -416,7 +420,7 @@ func TestLabelledSeriesPublishIndependently(t *testing.T) {
 	registers[0x00BB] = 800  // PV string 2
 	registers[0x0096] = 2301 // grid L1, x0.1
 	registers[0x0097] = 2280 // grid L2, x0.1
-	if err := exporter.Poll(context.Background(), &queuedSource{registers: []map[int]uint16{registers}}); err != nil {
+	if err := exporter.Poll(context.Background(), &queuedSource{registers: []map[int]uint16{registers}}, quietLogger()); err != nil {
 		t.Fatalf("Poll() error = %v", err)
 	}
 	exporter.Publish()

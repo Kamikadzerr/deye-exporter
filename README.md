@@ -89,14 +89,25 @@ inverter is rated 16000 W, but profile "single-phase" covers below 12000 W; its 
 current registers would be read at the wrong scale. Use -profile auto or a matching profile
 ```
 
-The split is measured at its ends only: an 8 kW unit at the smaller scale and a 16 kW unit
-at the larger one. The 12 kW boundary follows Deye documenting the 12, 14 and 16 kW units
-as one family, and is unverified on a 12 or 14 kW unit. If yours reads wrong, compare grid
-voltage × grid current with `deye_total_grid_power`: a factor of ten means the boundary is
-wrong for that model. Please report it.
+The rating only sets the default. Most units state the step of their power registers in
+register `0x0036`, 1 W or 10 W, and the exporter follows that in every snapshot, whatever the
+rating: some 10 kW units use 10 W steps, and a firmware update can change the step of an
+existing unit. If yours reads wrong anyway, compare grid voltage × grid current with
+`deye_total_grid_power` and please report a factor of ten.
 
 The PV power, voltage and current registers of `single-phase-12-16k` keep the smaller
 units' scale. They are not yet verified on a unit with panels connected.
+
+`single-phase-12-16k` does not publish `deye_dc_temperature`. On the verified 16 kW unit,
+its register `0x005A` reads a constant −50.5 °C, and Deye Cloud shows the same value. No
+other register in `0x0000`–`0x031F` carries a DC-side temperature. A newer firmware may
+report it.
+
+The `single-phase-12-16k` scales and the missing DC temperature were checked on one 16 kW
+unit with this firmware: control board `0x9028`/`0x1727` (registers `0x000D`/`0x000B`),
+comm board `0xC382` (`0x000E`), protocol `0x0201` (`0x0002`). Deye has changed register
+scales between firmware releases before. After a firmware update, compare grid voltage ×
+grid current with `deye_total_grid_power` again.
 
 **Picking the wrong profile does not fail loudly on its own.** The register windows overlap
 between models, so a mismatched profile reads every register successfully and publishes
@@ -130,6 +141,38 @@ output rather than per phase (single-phase `deye_load_voltage`). `string` is the
 `firmware_control`, `firmware_comm`. Fields a model does not expose are omitted rather than
 published as zero, so a missing label means "unknown", never "zero watts". Join it onto
 other metrics with `* on(instance) group_left(...)`.
+
+`deye_inverter_firmware_info{component, version}` is a constant-1 series per firmware version,
+on every profile. It is read at startup and again every five minutes, so an update gives a new
+`version` series and ends the old one, and the exporter logs `inverter firmware changed`. The
+version is the raw register in hex, which can differ from what Deye Cloud or the LCD shows:
+
+| `component` | Single-phase | Three-phase |
+| --- | --- | --- |
+| `control_board` | `0x000D` | `0x000F` |
+| `control_board_field2` | `0x000C` | `0x000E` |
+| `control_board_auxiliary` | `0x000B` | `0x000B` |
+| `comm_board` | `0x000E` | `0x0012` |
+| `comm_board_field2` | `0x000A` | `0x0011` |
+| `auxiliary_mcu` | not reported | `0x000D` |
+
+A component that reads as unset is omitted. When a read fails, the last known version stays.
+
+On some units the version also selects a scale. On `single-phase-12-16k`, control board
+firmware `0x9000` to `0x9026` reports `deye_battery_current` in 0.01 A instead of 0.1 A.
+
+On three-phase units, from control board firmware `0x1098` on, every energy counter
+(`deye_daily_*` and `deye_total_*` in kWh) counts whole kWh instead of 0.1 kWh, in the same
+registers.
+
+The exporter picks the scale from the running firmware and
+checks it again after any failed poll, before it records the next reading, so an update or a
+downgrade does not put a tenfold step into the counters. Until it can read the version it
+leaves out the series that depend on it and publishes everything else.
+
+To detect updates, use this metric and not the `firmware_control` and `firmware_comm` labels of
+`deye_inverter_info`: those are read once at startup, exist only on three-phase units, and hold
+`0x000D` and `0x0011`, which stayed the same on a 30 kW unit while `0x000F` and `0x0012` changed.
 
 The exporter does not set the `site` label. Attach it per scrape target in your Prometheus or
 VictoriaMetrics scrape config.
@@ -196,7 +239,7 @@ register writes:
 On three-phase high-voltage systems, effective capacity comes from the BMS-corrected
 capacity register and may intentionally differ from the capacity configured in the inverter.
 
-Inverter metric names and register interpretation live in [`internal/deye/catalog.go`](internal/deye/catalog.go) (single-phase), [`internal/deye/catalog_single_phase_12_16k.go`](internal/deye/catalog_single_phase_12_16k.go) (the scales that differ on 12 kW and larger single-phase units) and [`internal/deye/catalog_three_phase.go`](internal/deye/catalog_three_phase.go) (three-phase).
+Inverter metric names and register interpretation live in [`internal/deye/catalog.go`](internal/deye/catalog.go) (single-phase), [`internal/deye/catalog_single_phase_12_16k.go`](internal/deye/catalog_single_phase_12_16k.go) (the scales that differ on 12 kW and larger single-phase units, and the metric they do not report) and [`internal/deye/catalog_three_phase.go`](internal/deye/catalog_three_phase.go) (three-phase).
 
 ## Local Go build and tests
 

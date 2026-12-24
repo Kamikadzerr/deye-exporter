@@ -117,6 +117,14 @@ func run(logger *slog.Logger) error {
 		_ = reader.Close()
 		return err
 	}
+	firmware, err := profile.FirmwareVersions(identityRegisters)
+	if err != nil {
+		// Not a precondition for polling: the poll loop asks again, and until it succeeds
+		// it withholds only the series whose scale depends on the version.
+		logger.Warn("inverter firmware is unreadable at startup", "error", err)
+	} else {
+		metricsExporter.SetFirmware(firmware)
+	}
 	client := deye.NewSnapshotClientWithReader(reader, cfg.PollAttempts, profile)
 	defer client.Close()
 
@@ -129,6 +137,7 @@ func run(logger *slog.Logger) error {
 		"rated_power_watts", identity.RatedPowerW,
 		"phases", identity.Phases,
 		"mppts", identity.MPPTs,
+		"firmware", exporter.FormatFirmware(firmware),
 		"metrics", len(profile.Metrics),
 	)
 

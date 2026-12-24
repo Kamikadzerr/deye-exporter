@@ -114,8 +114,9 @@ func TestSinglePhaseMapMisreadsTheLargerUnit(t *testing.T) {
 	}
 }
 
-// Only the registers whose scaling was verified to differ may differ. Everything else
-// must stay identical to the SG04LP1 map, so the larger profile cannot drift from it.
+// Only the registers whose scaling was verified to differ may differ, and only the metrics
+// verified to carry no reading may be missing. Everything else must stay identical to the
+// SG04LP1 map, so the larger profile cannot drift from it.
 func TestSinglePhase12To16KDiffersOnlyInVerifiedScales(t *testing.T) {
 	want := map[uint16]float64{
 		0x00A7: 10, 0x00A8: 10, // internal CT power
@@ -125,26 +126,54 @@ func TestSinglePhase12To16KDiffersOnlyInVerifiedScales(t *testing.T) {
 		0x00B2: 10,  // total load power
 		0x00BF: 0.1, // battery current
 	}
-	if len(SinglePhase12To16K.Metrics) != len(SinglePhase.Metrics) {
-		t.Fatalf("metric count %d, want %d", len(SinglePhase12To16K.Metrics), len(SinglePhase.Metrics))
+	// 0x005A reads a constant -50.5 degrees C on the verified unit. The AC heatsink
+	// (0x005B) is live there and must stay.
+	omitted := map[string]bool{"deye_dc_temperature": true}
+
+	baseNames := map[string]bool{}
+	for _, metric := range SinglePhase.Metrics {
+		baseNames[metric.Name] = true
 	}
-	rescaled := map[uint16]bool{}
-	for index, larger := range SinglePhase12To16K.Metrics {
-		base := SinglePhase.Metrics[index]
-		if larger.SeriesKey() != base.SeriesKey() || larger.Rule != base.Rule || larger.Aggregation != base.Aggregation ||
-			larger.Offset != base.Offset || len(larger.Registers) != len(base.Registers) || larger.Registers[0] != base.Registers[0] {
-			t.Fatalf("metric %d (%s) differs from the SG04LP1 map beyond its scale", index, base.Name)
+	for name := range omitted {
+		if !baseNames[name] {
+			t.Fatalf("omitted metric %q is not in the SG04LP1 map, so leaving it out hides nothing", name)
 		}
-		if scale, ok := want[base.Registers[0]]; ok && len(base.Registers) == 1 {
-			rescaled[base.Registers[0]] = true
-			if larger.Scale != scale {
-				t.Errorf("%s register 0x%04X scale = %v, want %v", base.Name, base.Registers[0], larger.Scale, scale)
+	}
+	larger := map[string]Metric{}
+	for _, metric := range SinglePhase12To16K.Metrics {
+		larger[metric.SeriesKey()] = metric
+	}
+	if got, wantCount := len(SinglePhase12To16K.Metrics), len(SinglePhase.Metrics)-len(omitted); got != wantCount {
+		t.Fatalf("metric count %d, want %d (the SG04LP1 map minus %d omitted)", got, wantCount, len(omitted))
+	}
+
+	rescaled := map[uint16]bool{}
+	for _, base := range SinglePhase.Metrics {
+		metric, published := larger[base.SeriesKey()]
+		if omitted[base.Name] {
+			if published {
+				t.Errorf("%s is published, but its register carries no reading on these units", base.Name)
 			}
 			continue
 		}
-		if larger.Scale != base.Scale {
+		if !published {
+			t.Errorf("%s is missing from %q without evidence", base.Name, SinglePhase12To16K.Name)
+			continue
+		}
+		if metric.Rule != base.Rule || metric.Aggregation != base.Aggregation || metric.Offset != base.Offset ||
+			len(metric.Registers) != len(base.Registers) || metric.Registers[0] != base.Registers[0] {
+			t.Fatalf("%s differs from the SG04LP1 map beyond its scale", base.Name)
+		}
+		if scale, ok := want[base.Registers[0]]; ok && len(base.Registers) == 1 {
+			rescaled[base.Registers[0]] = true
+			if metric.Scale != scale {
+				t.Errorf("%s register 0x%04X scale = %v, want %v", base.Name, base.Registers[0], metric.Scale, scale)
+			}
+			continue
+		}
+		if metric.Scale != base.Scale {
 			t.Errorf("%s register 0x%04X scale = %v differs from the SG04LP1 %v without evidence",
-				base.Name, base.Registers[0], larger.Scale, base.Scale)
+				base.Name, base.Registers[0], metric.Scale, base.Scale)
 		}
 	}
 	for register := range want {

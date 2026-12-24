@@ -2,9 +2,15 @@ package deye
 
 import "fmt"
 
+// DecodeAll decodes every metric of the profile. The unit register is part of the snapshot, so
+// the scales it selects always belong to the values next to it.
 func DecodeAll(profile Profile, registers map[int]uint16) (map[string]float64, error) {
 	values := make(map[string]float64, len(profile.Metrics))
+	unitScales := profile.UnitScales[registers[acPowerUnitRegister]]
 	for _, metric := range profile.Metrics {
+		if scale, ok := unitScales[metric.Registers[0]]; ok {
+			metric.Scale = scale
+		}
 		value, err := Decode(metric, registers)
 		if err != nil {
 			return nil, err

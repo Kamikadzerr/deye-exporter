@@ -55,6 +55,17 @@ type Profile struct {
 	// high word} of a 32-bit value in 0.1 W. Families keep it in different places, so
 	// each profile names its own; nil means the location is unknown.
 	RatedPowerRegisters []int
+	// FirmwareRegisters locate each firmware version in the identity block, keyed by the
+	// component name it is published under. Families order these registers differently, so
+	// each profile names its own.
+	FirmwareRegisters map[string]int
+	// FirmwareScales lists scales that only some firmware versions use. The catalog holds the
+	// default; ForFirmware applies the ones a unit's version calls for.
+	FirmwareScales []FirmwareScale
+	// UnitScales replaces catalog scales by the power unit the inverter reports in
+	// acPowerUnitRegister: unit, then a metric's first register, then its scale. A unit that
+	// is not listed leaves the catalog scale in place.
+	UnitScales map[uint16]map[uint16]float64
 	// MinRatedPowerW and MaxRatedPowerW bound, as the half-open range [min, max), the
 	// ratings whose register scaling this catalog matches. Zero means unbounded. They
 	// choose between profiles that share a device type, and reject a forced profile on
