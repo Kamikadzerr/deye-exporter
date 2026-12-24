@@ -58,9 +58,11 @@ rule always belong together. Extending existing blocks covers them, with no extr
 three-phase. Everything else is already read. All three live units answer these registers.
 
 **An inverter that does not answer the added registers must keep all its metrics.** A snapshot
-fails as a whole, so the added parts are optional. If a snapshot fails with them and succeeds
-without them, the exporter goes on without them, logs one warning, and tries them again at the next
-settings interval. The same applies to `0x0118`-`0x011E`, which the L2 commit added.
+fails as a whole, so the added parts are optional. If three polls in a row fail with them and work
+without them, the exporter goes on without them, logs one warning, and tries them again every five
+minutes. Once an inverter has answered them, they are never dropped: they hold the power step, and
+losing it in a short outage could store values at the wrong scale. The same applies to
+`0x0118`-`0x011E`, which the L2 commit added, and to `0x0036`-`0x003E`, already released.
 
 | Subject | Single-phase | Three-phase HV | Behaviour |
 | --- | --- | --- | --- |
@@ -177,8 +179,8 @@ selections. To keep it that way:
 
 **Licence**
 
-The repository has no licence, so nobody may formally reuse it. Proposal: Apache-2.0, which is also
-the licence of the project that the register profile comes from. One source of the metric catalog,
+The repository has no licence, so nobody may formally reuse it. The owner chose Apache-2.0, which is
+also the licence of the project that the register profile comes from. One source of the metric catalog,
 `adinetech/deye-prometheus`, has no licence itself. The owner should ask its author for consent, or
 accept that this point stays open.
 
