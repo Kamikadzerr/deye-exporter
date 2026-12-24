@@ -18,6 +18,17 @@ type SnapshotSource interface {
 	Snapshot(context.Context) (map[int]uint16, error)
 }
 
+// IdentitySource rereads the registers that describe the inverter itself.
+type IdentitySource interface {
+	Identity(context.Context) (map[int]uint16, error)
+}
+
+// InverterSource is everything the poll loop reads.
+type InverterSource interface {
+	SnapshotSource
+	IdentitySource
+}
+
 type Config struct {
 	Profile            deye.Profile
 	BatteryCapacityKWh float64
@@ -44,6 +55,7 @@ type Exporter struct {
 	lastUpdate       map[string]time.Time
 	gauges           map[string]*prometheus.GaugeVec
 	lastSuccess      time.Time
+	firmware         firmwareState
 
 	up                   prometheus.Gauge
 	pollsTotal           *prometheus.CounterVec
@@ -91,6 +103,7 @@ func newWithClock(registry *prometheus.Registry, cfg Config, now func() time.Tim
 	exporter.pollsTotal.WithLabelValues("success").Add(0)
 	exporter.pollsTotal.WithLabelValues("error").Add(0)
 	exporter.lastSuccessTimestamp.Set(0)
+	exporter.firmware = newFirmwareState(registry)
 	if cfg.BatteryCapacityKWh > 0 {
 		batteryCapacity := prometheus.NewGauge(prometheus.GaugeOpts{
 			Name: "deye_battery_capacity_kwh",
@@ -234,6 +247,7 @@ func (e *Exporter) Publish() {
 		}
 		gauge.WithLabelValues(definition.LabelValues()...).Set(value)
 	}
+	e.publishFirmware()
 }
 
 func (e *Exporter) Cleanup() {
@@ -266,7 +280,7 @@ func (e *Exporter) Ready() bool {
 	return !e.lastSuccess.IsZero() && now.Sub(e.lastSuccess) < e.metricExpiration
 }
 
-func (e *Exporter) RunPoller(ctx context.Context, source SnapshotSource, interval time.Duration, logger *slog.Logger) {
+func (e *Exporter) RunPoller(ctx context.Context, source InverterSource, interval time.Duration, logger *slog.Logger) {
 	e.pollAndLog(ctx, source, logger)
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
@@ -280,10 +294,14 @@ func (e *Exporter) RunPoller(ctx context.Context, source SnapshotSource, interva
 	}
 }
 
-func (e *Exporter) pollAndLog(ctx context.Context, source SnapshotSource, logger *slog.Logger) {
-	if err := e.Poll(ctx, source); err != nil && ctx.Err() == nil {
-		logger.Warn("inverter poll failed", "error", err)
+func (e *Exporter) pollAndLog(ctx context.Context, source InverterSource, logger *slog.Logger) {
+	if err := e.Poll(ctx, source); err != nil {
+		if ctx.Err() == nil {
+			logger.Warn("inverter poll failed", "error", err)
+		}
+		return
 	}
+	e.refreshFirmware(ctx, source, logger)
 }
 
 func (e *Exporter) RunCleanup(ctx context.Context, interval time.Duration) {

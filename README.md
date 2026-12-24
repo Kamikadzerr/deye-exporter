@@ -142,6 +142,25 @@ output rather than per phase (single-phase `deye_load_voltage`). `string` is the
 published as zero, so a missing label means "unknown", never "zero watts". Join it onto
 other metrics with `* on(instance) group_left(...)`.
 
+`deye_inverter_firmware_info{component, version}` is a constant-1 series per firmware version,
+on every profile. It is read at startup and again every five minutes, so an update gives a new
+`version` series and ends the old one, and the exporter logs `inverter firmware changed`. The
+version is the raw register in hex, which can differ from what Deye Cloud or the LCD shows:
+
+| `component` | Single-phase | Three-phase |
+| --- | --- | --- |
+| `control_board` | `0x000D` | `0x000F` |
+| `control_board_field2` | `0x000C` | `0x000E` |
+| `control_board_auxiliary` | `0x000B` | `0x000B` |
+| `comm_board` | `0x000E` | `0x0012` |
+| `comm_board_field2` | `0x000A` | `0x0011` |
+| `auxiliary_mcu` | not reported | `0x000D` |
+
+A component that reads as unset is omitted. When a read fails, the last known version stays.
+To detect updates, use this metric and not the `firmware_control` and `firmware_comm` labels of
+`deye_inverter_info`: those are read once at startup, exist only on three-phase units, and hold
+`0x000D` and `0x0011`, which stayed the same on a 30 kW unit while `0x000F` and `0x0012` changed.
+
 The exporter does not set the `site` label. Attach it per scrape target in your Prometheus or
 VictoriaMetrics scrape config.
 

@@ -33,6 +33,7 @@ Four packages, one direction of dependency: `cmd/deye-exporter` → `internal/{c
 - `internal/deye/catalog.go` — types, helpers, and the 84-metric `SinglePhase` profile.
 - `internal/deye/catalog_single_phase_12_16k.go` — `SinglePhase12To16K`: the single-phase catalog with the scales that differ on 12 kW and larger units, derived by `rescaledMetrics` and `withoutMetrics`.
 - `internal/deye/catalog_three_phase.go` — the 70-metric `ThreePhaseHV` profile.
+- `internal/deye/firmware.go` — per-family firmware registers and `SnapshotClient.Identity`, which rereads the identity block for `deye_inverter_firmware_info`.
 - `internal/deye/client.go` — `RegisterReader` (the transport seam) and `SnapshotClient`, which reads the profile's blocks in ≤100-register chunks through it. `NewReader` is the Solarman V5 transport over `github.com/snowirbis/solarman`.
 - `internal/deye/modbus_tcp.go` — `ModbusTCPReader`, the stdlib-only Modbus TCP transport, plus the `Transport*` names and `DefaultPort`. `main` picks the reader from `-transport`; nothing above the reader knows which one is in use.
 - `internal/deye/decoder.go` — pure register-map → `map[string]float64`.
@@ -119,6 +120,8 @@ A Modbus TCP response does not repeat the start register it answers, so a late r
 ### Poll and publish are decoupled
 
 `RunPoller` polls on a ticker and only appends into an in-memory ring buffer. Gauge values are computed and set in `Publish()`, which runs **on each `/metrics` scrape** (`internal/exporter/http.go:19`). Changing a gauge's value from anywhere else breaks that contract.
+
+Firmware versions follow the same split: `refreshFirmware` rereads the identity block every five minutes, after a successful poll and on the poll loop's own goroutine, because `ModbusTCPReader` has no lock and is not safe for concurrent use. It must stay outside the snapshot: a failed firmware read may not fail a poll, change `deye_up`, or drop the last known version. A block whose device type does not fit the profile is rejected, since an inverter restarting after an update can answer with garbage.
 
 ### All-or-nothing snapshots
 

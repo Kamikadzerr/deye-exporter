@@ -26,6 +26,7 @@ var SinglePhase12To16K = Profile{
 	DeviceTypes:         []uint16{0x0003, 0x0300},
 	ExtendedIdentity:    false,
 	RatedPowerRegisters: []int{singlePhaseRatedPowerLowReg, singlePhaseRatedPowerHighReg},
+	FirmwareRegisters:   singlePhaseFirmwareRegisters,
 	MinRatedPowerW:      singlePhaseLargeRatingW,
 	Metrics: withoutMetrics(
 		rescaledMetrics(singlePhaseMetrics, singlePhase12To16KScales),

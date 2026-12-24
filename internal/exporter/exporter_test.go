@@ -40,6 +40,10 @@ func (s *queuedSource) Snapshot(context.Context) (map[int]uint16, error) {
 	return value, nil
 }
 
+func (s *queuedSource) Identity(context.Context) (map[int]uint16, error) {
+	return nil, errors.New("queuedSource has no identity")
+}
+
 func completeRegisters(pvPower, dailyProduction uint16) map[int]uint16 {
 	registers := completeProfileRegisters(deye.SinglePhase)
 	registers[0x00BA] = pvPower // deye_pv_power{string="1"}

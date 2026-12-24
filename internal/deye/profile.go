@@ -55,6 +55,10 @@ type Profile struct {
 	// high word} of a 32-bit value in 0.1 W. Families keep it in different places, so
 	// each profile names its own; nil means the location is unknown.
 	RatedPowerRegisters []int
+	// FirmwareRegisters locate each firmware version in the identity block, keyed by the
+	// component name it is published under. Families order these registers differently, so
+	// each profile names its own.
+	FirmwareRegisters map[string]int
 	// MinRatedPowerW and MaxRatedPowerW bound, as the half-open range [min, max), the
 	// ratings whose register scaling this catalog matches. Zero means unbounded. They
 	// choose between profiles that share a device type, and reject a forced profile on

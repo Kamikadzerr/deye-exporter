@@ -119,6 +119,7 @@ var SinglePhase = Profile{
 	// which this family keeps at 0x0010/0x0011, is read.
 	ExtendedIdentity:    false,
 	RatedPowerRegisters: []int{singlePhaseRatedPowerLowReg, singlePhaseRatedPowerHighReg},
+	FirmwareRegisters:   singlePhaseFirmwareRegisters,
 	MaxRatedPowerW:      singlePhaseLargeRatingW,
 	Metrics:             singlePhaseMetrics,
 	RegisterBlocks: [][2]int{
