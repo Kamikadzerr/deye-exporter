@@ -53,8 +53,13 @@ settings area changed. Two are live battery values. The third was the setting de
 
 These settings are read in the same snapshot as the values they affect, so that a value and its
 rule always belong together. Extending existing blocks covers them, with no extra request:
-`0x0138`-`0x0143` grows to `0x0146` on single-phase, and `0x0062`-`0x0078` grows to `0x0085` on
-three-phase. Everything else is already read.
+`0x0138`-`0x0143` grows to `0x0146` on single-phase, and `0x0062`-`0x0078` grows to `0x0092` on
+three-phase. Everything else is already read. All three live units answer these registers.
+
+**An inverter that does not answer the added registers must keep all its metrics.** A snapshot
+fails as a whole, so the added parts are optional. If a snapshot fails with them and succeeds
+without them, the exporter goes on without them, logs one warning, and tries them again at the next
+settings interval. The same applies to `0x0118`-`0x011E`, which the L2 commit added.
 
 | Subject | Single-phase | Three-phase HV | Behaviour |
 | --- | --- | --- | --- |
@@ -81,11 +86,24 @@ warning in the log. The reported number of inputs is verified on one unit only.
 ## Part 2: settings history
 
 **Named settings.** `deye_inverter_setting_info{setting, value} 1`, in the style of
-`deye_inverter_firmware_info`. A change ends one series and starts another. The names are
-`grid_type`, `power_step`, `battery_type`, `battery_control`, `generator_port`, `work_mode`,
-`external_meter`, `solar_sell` and `time_of_use`, where the family has them. A value we do not know
-is published as its number. Limits that are already metrics, such as the SOC limits and the charge
-current, are not repeated.
+`deye_inverter_firmware_info`. A change ends one series and starts another. All of them come from
+the snapshot, so they do not depend on the watched registers below.
+
+| `setting` | Single-phase | Three-phase HV | `value` |
+| --- | --- | --- | --- |
+| `grid_type` | `0x011E` | - | 0 `single_phase`, 1 `split_phase`, 2 `three_phase_120_208`, 3 `single_phase_120` |
+| `power_step` | `0x0036` | - | 1 `1w`, 10 `10w` |
+| `battery_type` | `0x00C8` | `0x0062` | 0 `lead_acid`, 1 `lithium` |
+| `battery_control` | `0x00D5` | `0x006F` | 0 `voltage`, 1 `percentage`, 2 `no_battery` |
+| `generator_port` | `0x00EB` | `0x0085` | 0 `generator`, 1 `smart_load`, 2 `micro_inverter` |
+| `work_mode` | `0x00F4` | `0x008E` | 0 `selling_first`, 1 `zero_export_to_load`, 2 `zero_export_to_ct` |
+| `solar_sell` | `0x00F7` | `0x0091` | 0 `off`, 1 `on` |
+| `time_of_use` | `0x00F8` bit 0 | `0x0092` bit 0 | 0 `off`, 1 `on` |
+| `external_meter` | `0x0146` bit 0 | - | 0 `off`, 1 `on` |
+
+A value we do not know is published as its number. A new value is published after two snapshots in
+a row agree on it, because an inverter that restarts can answer with garbage. Numeric limits that
+are already metrics, such as the SOC limits and the charge current, are not repeated.
 
 **Watched registers.** `deye_inverter_setting_register{register="0x0146"} 9729`. The raw number is
 the sample value and not a label, so a register that changes often costs nothing extra.
@@ -98,8 +116,11 @@ the sample value and not a label, so a register that changes often costs nothing
 - The area is read at startup and every five minutes, outside the snapshot, on the poll loop's own
   goroutine. A failed read never fails a poll or changes `deye_up`. It keeps the last known values
   and is tried again at the next interval.
-- An inverter that restarts can answer with garbage. A changed value counts only after a second read
-  on the next successful poll gives the same value.
+- Here too, a changed value counts only after a second read, on the next successful poll, gives the
+  same value.
+- The list of live registers left out for three-phase is a first version, based on two readings. This
+  does not hold up the release: a live register that slipped in only adds noise to the
+  settings-changes panel and the log. The list is trimmed after the first day in use.
 - Every accepted change is logged once with the register, the name if known, and both values.
 - `deye_inverter_settings_last_read_timestamp_seconds` shows how fresh the settings are.
 - The identity block with the serial number is not in these ranges. The documents list no password
@@ -108,7 +129,11 @@ the sample value and not a label, so a register that changes often costs nothing
 ## Part 3: dashboards in this repository
 
 The three dashboards move to `dashboards/`, with a short README on importing them. This repository
-becomes their only source. The deployment repository takes its copy from the release it deploys.
+becomes their only source. The script that once generated the panels is retired, and the JSON files
+are edited directly.
+
+Releases get version tags, starting with `v0.2.0`. The deployment names one version and uses both
+the image and the dashboards of that version, instead of `latest`, so the two always match.
 
 **Changes to the panels**
 
@@ -122,7 +147,11 @@ becomes their only source. The deployment repository takes its copy from the rel
 
 **Working for other people**
 
-- The data source becomes a choice on the dashboard, not a fixed name.
+- The data source becomes a choice on the dashboard, of the type Prometheus. VictoriaMetrics works
+  through that type too. The owner's deployment gets one such data source next to the present one.
+- The detail dashboard is converted from Grafana's new v2 format to the classic one that the other
+  two use, so that older Grafana versions can import it. It uses only rows and grids, so nothing
+  is lost.
 - All queries use plain PromQL. One panel, the battery time estimate, uses VictoriaMetrics-only
   functions today and is rewritten.
 - The README states the oldest Grafana version that was tested and the `site` and `job` labels the
@@ -141,6 +170,13 @@ selections. To keep it that way:
 - The files are added as new files. The private repository's history is not brought along.
 - Screenshots use invented data only.
 
+**Licence**
+
+The repository has no licence, so nobody may formally reuse it. Proposal: Apache-2.0, which is also
+the licence of the project that the register profile comes from. One source of the metric catalog,
+`adinetech/deye-prometheus`, has no licence itself. The owner should ask its author for consent, or
+accept that this point stays open.
+
 ## Existing dashboards and history
 
 - No existing metric or label is renamed. `deye_smart_load_power`, `deye_grid_connected` and the
@@ -153,7 +189,8 @@ selections. To keep it that way:
 - Tests first for each rule, for the unknown-value case and for the missing-register case, followed
   by deliberate bugs that the tests must catch.
 - A read-only live run next to the deployed exporters on all three units. Only the metrics named in
-  this document may appear or disappear.
+  this document may appear or disappear. The loggers accept a second client, but earlier test runs
+  cost the deployed exporter one poll, so each run stays under a minute.
 - The dashboards are imported into a fresh Grafana with Prometheus and with VictoriaMetrics, using
   invented data. Every query must run without an error on both.
 
@@ -165,7 +202,7 @@ selections. To keep it that way:
 | Grid relay, three-phase | Bit 2 is set on a 30 kW unit with grid. Not seen without grid |
 | Generator port 0, battery control 1 | Read on all three units. The other values rest on Deye's documents |
 | External meter and W04 | Seen on the 16 kW unit: the reading fell to 0 when both appeared |
-| Three-phase settings area is quiet | Two readings 25 seconds apart only. Needs a day of data |
+| Three-phase settings area is quiet | Two readings 25 seconds apart. Checked again after the first day in use |
 
 ## Delivery
 
