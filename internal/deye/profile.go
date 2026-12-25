@@ -66,6 +66,17 @@ type Profile struct {
 	// acPowerUnitRegister: unit, then a metric's first register, then its scale. A unit that
 	// is not listed leaves the catalog scale in place.
 	UnitScales map[uint16]map[uint16]float64
+	// Settings are the inverter settings published by name. They are part of the snapshot.
+	Settings []Setting
+	// SettingsArea are inclusive ranges read now and then to notice any change of the
+	// inverter's settings, known or not. LiveInSettings are the measurements among them.
+	SettingsArea   [][2]int
+	LiveInSettings [][2]int
+	// SparePVStrings are the solar inputs in the catalog above the number the inverter reports.
+	// WithPVStrings sets them.
+	SparePVStrings []string
+	// Omissions lists what the inverter can say does not apply to it. See rules.go.
+	Omissions []Omission
 	// MinRatedPowerW and MaxRatedPowerW bound, as the half-open range [min, max), the
 	// ratings whose register scaling this catalog matches. Zero means unbounded. They
 	// choose between profiles that share a device type, and reject a forced profile on
@@ -75,6 +86,9 @@ type Profile struct {
 	Metrics        []Metric
 	// RegisterBlocks are inclusive [start, end] ranges read to build one snapshot.
 	RegisterBlocks [][2]int
+	// OptionalRegisters are inclusive ranges inside RegisterBlocks that hold settings and no
+	// metric. An inverter that never answers them is polled without them.
+	OptionalRegisters [][2]int
 }
 
 // RatedPowerW reads the inverter's rating from this profile's rating registers. It

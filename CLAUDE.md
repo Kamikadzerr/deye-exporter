@@ -30,12 +30,15 @@ The Dockerfile cross-compiles on `$BUILDPLATFORM` and its final stage is `scratc
 Four packages, one direction of dependency: `cmd/deye-exporter` → `internal/{config,deye,exporter}`; `exporter` imports `deye`; `deye` and `config` import nothing local.
 
 - `internal/deye/profile.go` — `Profile` binds a catalog to its register blocks and the device-type values it decodes, plus `Identity`/`ResolveProfile` for auto-detection.
-- `internal/deye/catalog.go` — types, helpers, and the 84-metric `SinglePhase` profile.
+- `internal/deye/catalog.go` — types, helpers, and the 86-metric `SinglePhase` profile.
 - `internal/deye/catalog_single_phase_12_16k.go` — `SinglePhase12To16K`: the single-phase catalog with the scales that differ on 12 kW and larger units, derived by `rescaledMetrics` and `withoutMetrics`.
-- `internal/deye/catalog_three_phase.go` — the 70-metric `ThreePhaseHV` profile.
+- `internal/deye/catalog_three_phase.go` — the 72-metric `ThreePhaseHV` profile.
 - `internal/deye/firmware.go` — per-family firmware registers and `SnapshotClient.Identity`, which rereads the identity block for `deye_inverter_firmware_info`.
 - `internal/deye/client.go` — `RegisterReader` (the transport seam) and `SnapshotClient`, which reads the profile's blocks in ≤100-register chunks through it. `NewReader` is the Solarman V5 transport over `github.com/snowirbis/solarman`.
 - `internal/deye/modbus_tcp.go` — `ModbusTCPReader`, the stdlib-only Modbus TCP transport, plus the `Transport*` names and `DefaultPort`. `main` picks the reader from `-transport`; nothing above the reader knows which one is in use.
+- `internal/deye/rules.go` — `Condition` and `Omission`: what the inverter says does not apply to it. Add a rule here instead of a special case in the decoder.
+- `internal/deye/settings.go` — the settings published by name, and the settings area that is watched for any change.
+- `internal/deye/pv_strings.go` — `DEYE_PV_STRINGS`, the user's word on which solar inputs exist.
 - `internal/deye/decoder.go` — pure register-map → `map[string]float64`.
 - `internal/deye/discovery.go` — scrapes `cover_mid` out of `http://<host>/status.html` when no logger serial is configured.
 - `internal/exporter/` — buffering, aggregation, Prometheus registration, HTTP handlers.
@@ -43,8 +46,9 @@ Four packages, one direction of dependency: `cmd/deye-exporter` → `internal/{c
 ### Phase and PV string are labels, not name suffixes
 
 `deye_grid_voltage{phase="l1"}`, `deye_pv_power{string="1"}` — one metric name, several
-series. That is what lets a single dashboard panel render two phases on a split-phase unit
-and three on a three-phase one without profile-specific queries. Consequences:
+series. That is what lets a single dashboard panel render one phase on a single-phase unit,
+two on a split-phase one and three on a three-phase one without profile-specific queries.
+Consequences:
 
 - `Metric.SeriesKey()` (not `Metric.Name`) keys every map in `internal/exporter` and the
   result of `DecodeAll`. Name alone is no longer unique.
@@ -53,6 +57,10 @@ and three on a three-phase one without profile-specific queries. Consequences:
 - `phase` is `l1`/`l2`/`l3`, or `combined` where one register covers the whole output
   (single-phase `deye_load_voltage`). Do not invent new phase spellings — the dashboards
   legend on `{{phase}}` and a fourth value would silently look like a new phase.
+- A single-phase profile catalogs `l2`, but `DecodeAll` leaves it out when the unit's Grid Type
+  (`0x011E`) has one live wire (`singlePhaseOmissions`). Decide this on the setting, never on L2
+  reading 0 alone: a split-phase unit also reads 0 on a leg during an outage. Voltage on L2
+  overrules the setting, because 0 is also what a unit reads that does not implement `0x011E`.
 
 ### A wrong profile is silent, so it is checked
 
@@ -124,6 +132,8 @@ A Modbus TCP response does not repeat the start register it answers, so a late r
 
 Firmware versions follow the same split: `refreshFirmware` rereads the identity block every five minutes, between a successful snapshot and its decoding, on the poll loop's own goroutine, because `ModbusTCPReader` has no lock and is not safe for concurrent use. It must stay outside the snapshot: a failed firmware read may not fail a poll, change `deye_up`, or drop the last known version. A block whose device type does not fit the profile is rejected, since an inverter restarting after an update can answer with garbage.
 
+The settings area (`refreshSettings`, `internal/exporter/watch.go`) works the same way: a round every five minutes, on the poll goroutine, after the poll is recorded. It reads one block per poll and tries a failed one again on the next: reading the whole area at once failed on every try against slow loggers. After three failures the round goes on without the block, because models differ in how far their settings reach. It must stay outside the snapshot, and it waits one poll when the firmware was read in this one. Named settings (`recordSettings`) come from the snapshot itself. Both count a change only when two readings agree with no failed poll between them, because an inverter that restarts can answer with the same garbage before and after an outage. Setting names, their values and the register label are stored history: add to them, never rename them.
+
 ### Scales can follow the firmware
 
 `Profile.FirmwareScales` lists scales that only some firmware versions use. The catalog holds the default, and `Profile.ForFirmware` applies the rest. There are two rules: from control board `0x1098`, `ThreePhaseHV` energy counters are whole kWh, not 0.1 kWh; and on `SinglePhase12To16K`, control board `0x9000`-`0x9026` reports battery current in 0.01 A, not 0.1 A. The evidence is next to each rule; a new one needs the same, including a unit seen on each side of the version. On single-phase units the first digit of the version is the model, so bound a rule there with `BeforeVersion`.
@@ -138,6 +148,8 @@ Prefer a register that states the scale over a version. Single-phase units give 
 
 `readAll` discards the entire snapshot if any block errors *or* returns fewer registers than requested; `DecodeAll` fails the whole snapshot if any single metric's register is missing. There is no partial publish. A newly added metric whose register the device doesn't answer will silently kill every metric.
 
+The exception is `Profile.OptionalRegisters`: settings that carry no metric. Each range is tracked on its own (`optionalRange`), so a unit without a newer setting keeps the power step in `0x0036`. A range that was never answered is dropped after three failed polls that it caused: its request must work without the range and then fail again with it. A dropped range is tried again every five minutes. Once answered, a range is never dropped, because it can select a scale. Keep each range inside one request, and no two in the same one. Put a new settings register there unless every supported unit is known to have it.
+
 ### The three timing knobs are coupled
 
 `capacity = ceil(ValidationDelay / PollInterval)` — a gauge publishes nothing until its buffer is full, so metrics take roughly `ValidationDelay` to appear after start. Two independent expiries then apply: buffer state is dropped at `2 * ValidationDelay`, `lastUpdate` state at `MetricExpiration`. `Config.Validate` enforces `ValidationDelay >= PollInterval` and `MetricExpiration > 2 * ValidationDelay`; keep those invariants if you touch the timing code.
@@ -146,7 +158,7 @@ Prefer a register that states the scale over a version. Single-phase units give 
 
 ## Conventions
 
-- **Adding or changing a metric** means three coordinated edits in the profile you are touching: the entry in its catalog file, an address inside one of that profile's `RegisterBlocks` (`catalog_test.go` fails otherwise), and its pinned count in `catalog_test.go` (84 single-phase, 83 single-phase-12-16k, 70 three-phase). `SinglePhase12To16K` is derived from the single-phase catalog, so a single-phase metric lands in both unless it is listed in `singlePhase12To16KOmitted` (with the evidence that the larger units do not report it); a register whose scale differs on the larger units goes in `singlePhase12To16KScales` and its test, with the V×I≈P evidence. Adding a labelled series also means matching label keys across every metric of that name.
+- **Adding or changing a metric** means three coordinated edits in the profile you are touching: the entry in its catalog file, an address inside one of that profile's `RegisterBlocks` (`catalog_test.go` fails otherwise), and its pinned count in `catalog_test.go` (86 single-phase, 85 single-phase-12-16k, 72 three-phase). `SinglePhase12To16K` is derived from the single-phase catalog, so a single-phase metric lands in both unless it is listed in `singlePhase12To16KOmitted` (with the evidence that the larger units do not report it); a register whose scale differs on the larger units goes in `singlePhase12To16KScales` and its test, with the V×I≈P evidence. Adding a labelled series also means matching label keys across every metric of that name.
 - Register addresses are always hex-literal and 4-wide: `0x00BA`.
 - Identifiers are spelled out, not abbreviated — `response`, `registers`, `definition`, `discoveryCancel`. Single letters appear only as method receivers. Match this; it is consistent across the whole codebase.
 - Tests are stdlib-only table/fake style. No testify, no mocking framework. Inject a clock via `newWithClock` and a transport via `NewSnapshotClientWithReader`.
@@ -160,3 +172,4 @@ Prefer a register that states the scale over a version. Single-phase units give 
 - `.dockerignore` excludes `*.md`, so docs are not in the build context.
 - `/-/healthy` only reports the process is alive. `/-/ready` is gated on data *staleness*, not on the last poll's outcome — one failed poll over fresh data keeps it 200. `deye_up` is the instantaneous signal; do not re-couple the two.
 - `deye_total_energy_bought` is 32-bit across `0x004E` and `0x0050`, skipping `0x004F` (grid frequency) between its halves. Non-contiguous register pairs are legal here; `catalog_test.go` pins this one.
+- `deye_total_grid_production` (single-phase `0x003F`/`0x0040`, signed 32-bit) is not grid export, despite the name it inherited from the community map. It is the inverter's net AC energy: it rises while the inverter delivers and falls while it draws from the AC side, so a unit without PV that charges from the grid reads negative. Without PV, its change matches load − bought + sold, on grid and during outages alike (within 1% over 91 outages on an 8 kW and a 16 kW unit). A generator on the GEN port breaks that match without the counter being wrong: it feeds the load past the inverter and charges the battery through it, so subtract its energy too. Grid export is `deye_total_energy_sold`. `catalog_test.go` pins the signed decode; do not "fix" the sign.

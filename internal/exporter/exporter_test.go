@@ -40,6 +40,8 @@ func (s *queuedSource) Snapshot(context.Context) (map[int]uint16, error) {
 	return value, nil
 }
 
+func (s *queuedSource) Settings(context.Context, [2]int) (map[int]uint16, error) { return nil, nil }
+
 func (s *queuedSource) Identity(context.Context) (map[int]uint16, error) {
 	return nil, errors.New("queuedSource has no identity")
 }

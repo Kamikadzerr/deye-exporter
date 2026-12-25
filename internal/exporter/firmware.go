@@ -102,8 +102,8 @@ func (e *Exporter) publishFirmware() {
 
 // refreshFirmware rereads the versions when the interval has passed, and on every poll while
 // they are unconfirmed. A failed read keeps the last known versions and does not count as a
-// failed poll.
-func (e *Exporter) refreshFirmware(ctx context.Context, source IdentitySource, logger *slog.Logger) {
+// failed poll. It reports whether the inverter was asked.
+func (e *Exporter) refreshFirmware(ctx context.Context, source IdentitySource, logger *slog.Logger) bool {
 	now := e.now()
 	e.mu.Lock()
 	previous := e.firmware.versions
@@ -113,7 +113,7 @@ func (e *Exporter) refreshFirmware(ctx context.Context, source IdentitySource, l
 	}
 	e.mu.Unlock()
 	if !due {
-		return
+		return false
 	}
 
 	registers, err := source.Identity(ctx)
@@ -125,12 +125,13 @@ func (e *Exporter) refreshFirmware(ctx context.Context, source IdentitySource, l
 		if ctx.Err() == nil {
 			logger.Warn("inverter firmware read failed", "error", err)
 		}
-		return
+		return true
 	}
 	e.SetFirmware(current)
 	if len(previous) > 0 {
 		logFirmwareChanges(logger, previous, current)
 	}
+	return true
 }
 
 // logFirmwareChanges warns because Deye has changed register scales between releases
