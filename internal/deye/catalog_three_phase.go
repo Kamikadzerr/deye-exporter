@@ -31,6 +31,7 @@ var ThreePhaseHV = Profile{
 	},
 	OptionalRegisters: [][2]int{{0x0079, 0x0092}},
 	Omissions:         threePhaseOmissions,
+	Settings:          threePhaseSettings,
 }
 
 var threePhaseHVMetrics = []Metric{

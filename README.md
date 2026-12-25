@@ -177,6 +177,15 @@ To detect updates, use this metric and not the `firmware_control` and `firmware_
 The exporter does not set the `site` label. Attach it per scrape target in your Prometheus or
 VictoriaMetrics scrape config.
 
+### Settings
+
+`deye_inverter_setting_info{setting, value}` is a constant-1 series for each setting the exporter
+knows by name: `grid_type`, `power_step`, `battery_type`, `battery_control`, `generator_port`,
+`work_mode`, `solar_sell`, `time_of_use` and `external_meter`, where the model has them. A change
+ends one series and starts another, and is logged. A value counts after two polls in a row agree
+on it, because an inverter that restarts can answer with garbage. A value without a name is shown
+as its number.
+
 ### What is left out, and why
 
 The exporter reads the inverter's settings with every snapshot and leaves out what the inverter

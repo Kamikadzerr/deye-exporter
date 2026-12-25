@@ -170,6 +170,7 @@ var SinglePhase = Profile{
 	FirmwareRegisters:   singlePhaseFirmwareRegisters,
 	UnitScales:          singlePhaseUnitScales,
 	Omissions:           singlePhaseOmissions,
+	Settings:            singlePhaseSettings,
 	MaxRatedPowerW:      singlePhaseLargeRatingW,
 	Metrics:             singlePhaseMetrics,
 	RegisterBlocks: [][2]int{

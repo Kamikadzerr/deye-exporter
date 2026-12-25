@@ -57,6 +57,7 @@ type Exporter struct {
 	gauges           map[string]*prometheus.GaugeVec
 	lastSuccess      time.Time
 	firmware         firmwareState
+	settings         settingsState
 	spareInputs      map[string]bool // solar inputs not published until they produce power
 
 	up                   prometheus.Gauge
@@ -111,6 +112,7 @@ func newWithClock(registry *prometheus.Registry, cfg Config, now func() time.Tim
 	exporter.pollsTotal.WithLabelValues("error").Add(0)
 	exporter.lastSuccessTimestamp.Set(0)
 	exporter.firmware = newFirmwareState(registry)
+	exporter.settings = newSettingsState(registry)
 	if cfg.BatteryCapacityKWh > 0 {
 		batteryCapacity := prometheus.NewGauge(prometheus.GaugeOpts{
 			Name: "deye_battery_capacity_kwh",
@@ -196,6 +198,7 @@ func (e *Exporter) Poll(ctx context.Context, source InverterSource, logger *slog
 		if err == nil {
 			e.dropSpareInputs(values, logger)
 			e.recordSuccess(values, e.now())
+			e.recordSettings(registers, logger)
 		}
 	}
 	e.pollDuration.Observe(elapsed.Seconds())
@@ -263,6 +266,7 @@ func (e *Exporter) Publish() {
 		gauge.WithLabelValues(definition.LabelValues()...).Set(value)
 	}
 	e.publishFirmware()
+	e.publishSettings()
 }
 
 func (e *Exporter) Cleanup() {
