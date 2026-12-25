@@ -18,6 +18,23 @@ type SnapshotSource interface {
 	Snapshot(context.Context) (map[int]uint16, error)
 }
 
+// IdentitySource rereads the registers that describe the inverter itself.
+type IdentitySource interface {
+	Identity(context.Context) (map[int]uint16, error)
+}
+
+// SettingsSource reads one block of the area where the inverter keeps its settings.
+type SettingsSource interface {
+	Settings(ctx context.Context, block [2]int) (map[int]uint16, error)
+}
+
+// InverterSource is everything the poll loop reads.
+type InverterSource interface {
+	SnapshotSource
+	IdentitySource
+	SettingsSource
+}
+
 type Config struct {
 	Profile            deye.Profile
 	BatteryCapacityKWh float64
@@ -35,7 +52,8 @@ type Exporter struct {
 	mu sync.Mutex
 
 	now              func() time.Time
-	profile          deye.Profile
+	catalog          deye.Profile // as configured
+	profile          deye.Profile // catalog with the scales of the running firmware
 	capacity         int
 	bufferExpiration time.Duration
 	metricExpiration time.Duration
@@ -44,6 +62,10 @@ type Exporter struct {
 	lastUpdate       map[string]time.Time
 	gauges           map[string]*prometheus.GaugeVec
 	lastSuccess      time.Time
+	firmware         firmwareState
+	settings         settingsState
+	watch            watchState
+	spareInputs      map[string]bool // solar inputs not published until they produce power
 
 	up                   prometheus.Gauge
 	pollsTotal           *prometheus.CounterVec
@@ -59,6 +81,7 @@ func newWithClock(registry *prometheus.Registry, cfg Config, now func() time.Tim
 	capacity := max(1, int(math.Ceil(float64(cfg.ValidationDelay)/float64(cfg.PollInterval))))
 	exporter := &Exporter{
 		now:              now,
+		catalog:          cfg.Profile,
 		profile:          cfg.Profile,
 		capacity:         capacity,
 		bufferExpiration: 2 * cfg.ValidationDelay,
@@ -66,6 +89,7 @@ func newWithClock(registry *prometheus.Registry, cfg Config, now func() time.Tim
 		definitions:      make(map[string]deye.Metric, len(cfg.Profile.Metrics)),
 		series:           make(map[string]*series, len(cfg.Profile.Metrics)),
 		lastUpdate:       make(map[string]time.Time, len(cfg.Profile.Metrics)),
+		spareInputs:      make(map[string]bool, len(cfg.Profile.SparePVStrings)),
 		gauges:           make(map[string]*prometheus.GaugeVec, len(cfg.Profile.Metrics)),
 		up: prometheus.NewGauge(prometheus.GaugeOpts{
 			Name: "deye_up",
@@ -77,7 +101,7 @@ func newWithClock(registry *prometheus.Registry, cfg Config, now func() time.Tim
 		}, []string{"result"}),
 		pollDuration: prometheus.NewHistogram(prometheus.HistogramOpts{
 			Name:    "deye_exporter_poll_duration_seconds",
-			Help:    "Time spent reading and decoding a complete inverter snapshot.",
+			Help:    "Time spent reading a complete inverter snapshot.",
 			Buckets: prometheus.DefBuckets,
 		}),
 		lastSuccessTimestamp: prometheus.NewGauge(prometheus.GaugeOpts{
@@ -86,11 +110,17 @@ func newWithClock(registry *prometheus.Registry, cfg Config, now func() time.Tim
 		}),
 	}
 
+	for _, input := range cfg.Profile.SparePVStrings {
+		exporter.spareInputs[input] = true
+	}
 	registry.MustRegister(exporter.up, exporter.pollsTotal, exporter.pollDuration, exporter.lastSuccessTimestamp)
 	exporter.up.Set(0)
 	exporter.pollsTotal.WithLabelValues("success").Add(0)
 	exporter.pollsTotal.WithLabelValues("error").Add(0)
 	exporter.lastSuccessTimestamp.Set(0)
+	exporter.firmware = newFirmwareState(registry)
+	exporter.settings = newSettingsState(registry)
+	exporter.watch = newWatchState(registry, cfg.Profile)
 	if cfg.BatteryCapacityKWh > 0 {
 		batteryCapacity := prometheus.NewGauge(prometheus.GaugeOpts{
 			Name: "deye_battery_capacity_kwh",
@@ -163,17 +193,25 @@ func (e *Exporter) SetIdentity(registry *prometheus.Registry, profile deye.Profi
 	return nil
 }
 
-func (e *Exporter) Poll(ctx context.Context, source SnapshotSource) error {
+// Poll reads one snapshot and records it. The firmware is checked between the two, because it
+// decides the scale of some registers and an update is most likely right after an outage.
+func (e *Exporter) Poll(ctx context.Context, source InverterSource, logger *slog.Logger) error {
 	started := e.now()
 	registers, err := source.Snapshot(ctx)
+	elapsed := e.now().Sub(started)
 	if err == nil {
+		firmwareRead := e.refreshFirmware(ctx, source, logger)
 		var values map[string]float64
-		values, err = deye.DecodeAll(e.profile, registers)
+		values, err = e.decode(registers)
 		if err == nil {
+			e.dropSpareInputs(values, logger)
 			e.recordSuccess(values, e.now())
+			e.logOmissions(registers, logger)
+			e.recordSettings(registers, logger)
+			e.refreshSettings(ctx, source, firmwareRead, logger)
 		}
 	}
-	e.pollDuration.Observe(e.now().Sub(started).Seconds())
+	e.pollDuration.Observe(elapsed.Seconds())
 	if err != nil {
 		e.recordFailure()
 		return err
@@ -204,7 +242,14 @@ func (e *Exporter) recordSuccess(values map[string]float64, now time.Time) {
 	e.lastSuccessTimestamp.Set(float64(now.Unix()))
 }
 
+// recordFailure also forgets settings that were seen once. An inverter that restarts can answer
+// with the same garbage before and after an outage, and that must not count as two readings.
 func (e *Exporter) recordFailure() {
+	e.mu.Lock()
+	e.firmware.confirmed = false
+	clear(e.settings.pending)
+	e.watch.candidates = nil
+	e.mu.Unlock()
 	e.up.Set(0)
 	e.pollsTotal.WithLabelValues("error").Inc()
 }
@@ -234,6 +279,9 @@ func (e *Exporter) Publish() {
 		}
 		gauge.WithLabelValues(definition.LabelValues()...).Set(value)
 	}
+	e.publishFirmware()
+	e.publishSettings()
+	e.publishWatched()
 }
 
 func (e *Exporter) Cleanup() {
@@ -266,7 +314,7 @@ func (e *Exporter) Ready() bool {
 	return !e.lastSuccess.IsZero() && now.Sub(e.lastSuccess) < e.metricExpiration
 }
 
-func (e *Exporter) RunPoller(ctx context.Context, source SnapshotSource, interval time.Duration, logger *slog.Logger) {
+func (e *Exporter) RunPoller(ctx context.Context, source InverterSource, interval time.Duration, logger *slog.Logger) {
 	e.pollAndLog(ctx, source, logger)
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
@@ -280,8 +328,8 @@ func (e *Exporter) RunPoller(ctx context.Context, source SnapshotSource, interva
 	}
 }
 
-func (e *Exporter) pollAndLog(ctx context.Context, source SnapshotSource, logger *slog.Logger) {
-	if err := e.Poll(ctx, source); err != nil && ctx.Err() == nil {
+func (e *Exporter) pollAndLog(ctx context.Context, source InverterSource, logger *slog.Logger) {
+	if err := e.Poll(ctx, source, logger); err != nil && ctx.Err() == nil {
 		logger.Warn("inverter poll failed", "error", err)
 	}
 }

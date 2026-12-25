@@ -37,6 +37,8 @@ type Metric struct {
 	Offset      float64
 	Mask        uint64
 	Aggregation Aggregation
+	// OnlyWhen publishes the metric only while the condition holds; nil means always.
+	OnlyWhen *Condition
 }
 
 // labelled returns a copy carrying one label. Chainable for the rare multi-label metric.
@@ -87,6 +89,23 @@ func latest(name, help, unit string, rule Rule, scale, offset float64, registers
 	return Metric{Name: name, Help: help, Unit: unit, Rule: rule, Scale: scale, Offset: offset, Registers: registers, Aggregation: Latest}
 }
 
+// lowByteLatest reads a setting from the low byte of a register whose high byte newer firmware
+// uses for something else.
+func lowByteLatest(name, help, unit string, register uint16) Metric {
+	return Metric{Name: name, Help: help, Unit: unit, Rule: RuleUnsigned16, Scale: 1, Registers: []uint16{register}, Mask: 0x00FF, Aggregation: Latest}
+}
+
+// bitLatest reads one bit as 0 or 1.
+func bitLatest(name, help string, register uint16, bit uint) Metric {
+	return Metric{Name: name, Help: help, Rule: RuleUnsigned16, Scale: 1 / float64(uint16(1)<<bit), Registers: []uint16{register}, Mask: 1 << bit, Aggregation: Latest}
+}
+
+// onlyWhen returns a copy that is published only while the condition holds.
+func (m Metric) onlyWhen(condition Condition) Metric {
+	m.OnlyWhen = &condition
+	return m
+}
+
 func maskedLatest(name, help string, register uint16) Metric {
 	return Metric{Name: name, Help: help, Rule: RuleUnsigned16, Scale: 1, Registers: []uint16{register}, Mask: 1, Aggregation: Latest}
 }
@@ -97,14 +116,43 @@ func maskedLatest(name, help string, register uint16) Metric {
 const (
 	singlePhaseRatedPowerLowReg  = 0x0010
 	singlePhaseRatedPowerHighReg = 0x0011
-	// singlePhaseLargeRatingW splits the two single-phase scalings. Units at or above it
-	// are taken to report grid, CT and load power in 10 W and battery current in 0.1 A
-	// (see SinglePhase12To16K). Only the ends are measured: an 8 kW SG04LP1 at the small
-	// scale and a 16 kW unit at the large one. 12 kW itself is inferred from Deye
-	// documenting the 12, 14 and 16 kW SG01LP1 units as one family. Move it if a unit in
-	// between proves otherwise; V*I against grid power settles it.
+	// singlePhaseLargeRatingW splits the two single-phase profiles, following Deye's one
+	// manual for the 12, 14 and 16 kW SG01LP1 units. Units at or above it are taken to report
+	// grid, CT and load power in 10 W and battery current in 0.1 A (see SinglePhase12To16K),
+	// but only when they do not state the unit themselves in acPowerUnitRegister.
 	singlePhaseLargeRatingW = 12000
+	// acPowerUnitRegister holds the step of the AC power registers in W, 1 or 10 (register 54
+	// "AC power ratio" in Deye's single-phase document V119). It reads 1 on the 8 kW unit and
+	// 10 on the 16 kW one. Some units leave it at 0.
+	acPowerUnitRegister = 0x0036
+
+	// gridTypeRegister holds the Grid Type setting (register 286 in Deye's single-phase document
+	// V119): 0 single-phase, 1 split-phase 120/240 V, 2 two legs of three-phase 120/208 V,
+	// 3 single-phase 120 V. It reads 0 on the 8 kW and the 16 kW unit, both on 230 V, where
+	// every L2 register has only ever read 0. The other values rest on the document alone.
+	gridTypeRegister = 0x011E
+
+	// externalMeterRegister holds the Ex_MeterCT setting in bit 0 (register 326 in V119).
+	externalMeterRegister = 0x0146
 )
+
+// singlePhaseUnitScales follows the unit the inverter states, because neither the rating nor
+// the model settles it: a 10 kW SG02LP1 reports 10 W steps (esphome-deye-inverter#123, #127),
+// and a 12 kW SG01LP1 went from 1 W to 10 W in a firmware update (ha-solarman#298).
+//
+// Battery current is not in Deye's list, but its step moves with the unit on every model
+// reported so far: 0.01 A at 1 W, 0.1 A at 10 W (esphome-deye-inverter#127, #158, #167). The
+// exception is the firmware rule on SinglePhase12To16K. Battery power is in Deye's list, but
+// stays in 1 W on the 16 kW unit and on that 10 kW one, so it is left alone here.
+var singlePhaseUnitScales = map[uint16]map[uint16]float64{
+	1: {
+		0x00A7: 1, 0x00A8: 1, 0x00A9: 1, // internal CT and total grid power
+		0x00AA: 1, 0x00AB: 1, // external CT power
+		0x00B0: 1, 0x00B1: 1, 0x00B2: 1, // load power
+		0x00BF: 0.01, // battery current
+	},
+	10: singlePhase12To16KScales,
+}
 
 // SinglePhase is the low-voltage single-phase hybrid map used by the SUN-*-SG04LP1
 // family. It is the historical default, and the fallback when a single-phase unit's
@@ -119,15 +167,31 @@ var SinglePhase = Profile{
 	// which this family keeps at 0x0010/0x0011, is read.
 	ExtendedIdentity:    false,
 	RatedPowerRegisters: []int{singlePhaseRatedPowerLowReg, singlePhaseRatedPowerHighReg},
+	FirmwareRegisters:   singlePhaseFirmwareRegisters,
+	UnitScales:          singlePhaseUnitScales,
+	Omissions:           singlePhaseOmissions,
+	Settings:            singlePhaseSettings,
+	SettingsArea:        singlePhaseSettingsArea,
+	LiveInSettings:      singlePhaseLiveInSettings,
 	MaxRatedPowerW:      singlePhaseLargeRatingW,
 	Metrics:             singlePhaseMetrics,
 	RegisterBlocks: [][2]int{
-		{0x003F, 0x0070},
+		{0x0036, 0x0070}, // from acPowerUnitRegister
 		{0x0096, 0x00F9},
-		{0x00FA, 0x0117},
-		{0x0138, 0x0143},
+		{0x00FA, 0x011E}, // to gridTypeRegister
+		{0x0138, 0x0146}, // to externalMeterRegister
+	},
+	OptionalRegisters: [][2]int{
+		{0x0036, 0x003E}, // acPowerUnitRegister
+		{0x0118, 0x011E}, // gridTypeRegister
+		{0x0144, 0x0146}, // externalMeterRegister
 	},
 }
+
+const (
+	smartLoadHelp     = "Power delivered to the smart load on the generator port; published instead of deye_micro_inverter_power while the port is set to that use"
+	gridConnectedHelp = "Whether the inverter's grid relay is closed; 0 while the grid is present but not connected, too"
+)
 
 var singlePhaseMetrics = []Metric{
 	// Solar.
@@ -140,6 +204,7 @@ var singlePhaseMetrics = []Metric{
 	latest("deye_daily_production", "Solar energy produced today", "kWh", RuleUnsigned16, 0.1, 0, 0x006C),
 	latest("deye_total_production", "Total lifetime solar energy produced", "kWh", RuleUnsigned32, 0.1, 0, 0x0060, 0x0061),
 	avg("deye_micro_inverter_power", "Micro-inverter or generator input power", "W", RuleUnsigned16, 1, 0, 0x00A6),
+	avg("deye_smart_load_power", smartLoadHelp, "W", RuleUnsigned16, 1, 0, 0x00A6).onlyWhen(singlePhaseSmartLoad),
 
 	// Battery.
 	avg("deye_battery_voltage", "Battery pack voltage", "V", RuleUnsigned16, 0.01, 0, 0x00B7),
@@ -179,6 +244,7 @@ var singlePhaseMetrics = []Metric{
 	// between the two halves of this counter, so the pair is deliberately not contiguous.
 	latest("deye_total_energy_bought", "Total lifetime energy imported from grid", "kWh", RuleUnsigned32, 0.1, 0, 0x004E, 0x0050),
 	latest("deye_total_energy_sold", "Total lifetime energy exported to grid", "kWh", RuleUnsigned32, 0.1, 0, 0x0051, 0x0052),
+	bitLatest("deye_grid_connected", gridConnectedHelp, 0x00C2, 0),
 	// Named after the community map, but this is the inverter's signed net AC energy, not
 	// grid export (that is deye_total_energy_sold). See the pin in catalog_test.go.
 	latest("deye_total_grid_production", "Inverter net lifetime AC energy, delivered minus drawn; negative when charging from the grid outweighs output", "kWh", RuleSigned32, 0.1, 0, 0x003F, 0x0040),
@@ -223,12 +289,12 @@ var singlePhaseMetrics = []Metric{
 	latest("deye_time_of_use_power_4", "Time-of-use slot 4 charge power limit", "%", RuleUnsigned16, 1, 0, 0x0103),
 	latest("deye_time_of_use_power_5", "Time-of-use slot 5 charge power limit", "%", RuleUnsigned16, 1, 0, 0x0104),
 	latest("deye_time_of_use_power_6", "Time-of-use slot 6 charge power limit", "%", RuleUnsigned16, 1, 0, 0x0105),
-	latest("deye_time_of_use_soc_1", "Time-of-use slot 1 minimum SOC", "%", RuleUnsigned16, 1, 0, 0x010C),
-	latest("deye_time_of_use_soc_2", "Time-of-use slot 2 minimum SOC", "%", RuleUnsigned16, 1, 0, 0x010D),
-	latest("deye_time_of_use_soc_3", "Time-of-use slot 3 minimum SOC", "%", RuleUnsigned16, 1, 0, 0x010E),
-	latest("deye_time_of_use_soc_4", "Time-of-use slot 4 minimum SOC", "%", RuleUnsigned16, 1, 0, 0x010F),
-	latest("deye_time_of_use_soc_5", "Time-of-use slot 5 minimum SOC", "%", RuleUnsigned16, 1, 0, 0x0110),
-	latest("deye_time_of_use_soc_6", "Time-of-use slot 6 minimum SOC", "%", RuleUnsigned16, 1, 0, 0x0111),
+	lowByteLatest("deye_time_of_use_soc_1", "Time-of-use slot 1 minimum SOC", "%", 0x010C),
+	lowByteLatest("deye_time_of_use_soc_2", "Time-of-use slot 2 minimum SOC", "%", 0x010D),
+	lowByteLatest("deye_time_of_use_soc_3", "Time-of-use slot 3 minimum SOC", "%", 0x010E),
+	lowByteLatest("deye_time_of_use_soc_4", "Time-of-use slot 4 minimum SOC", "%", 0x010F),
+	lowByteLatest("deye_time_of_use_soc_5", "Time-of-use slot 5 minimum SOC", "%", 0x0110),
+	lowByteLatest("deye_time_of_use_soc_6", "Time-of-use slot 6 minimum SOC", "%", 0x0111),
 	maskedLatest("deye_time_of_use_enable_1", "Time-of-use slot 1 enabled", 0x0112),
 	maskedLatest("deye_time_of_use_enable_2", "Time-of-use slot 2 enabled", 0x0113),
 	maskedLatest("deye_time_of_use_enable_3", "Time-of-use slot 3 enabled", 0x0114),

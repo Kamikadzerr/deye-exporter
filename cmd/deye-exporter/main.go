@@ -98,6 +98,14 @@ func run(logger *slog.Logger) error {
 		return err
 	}
 	identity := profile.Identity(identityRegisters)
+	pvStrings, err := deye.ParsePVStrings(cfg.PVStrings)
+	if err == nil {
+		profile, err = profile.WithPVStrings(pvStrings, identity.MPPTs)
+	}
+	if err != nil {
+		_ = reader.Close()
+		return err
+	}
 	ratingBounded := profile.MinRatedPowerW > 0 || profile.MaxRatedPowerW > 0
 	if _, ok := profile.RatedPowerW(identityRegisters); !ok && ratingBounded {
 		// Without a rating, models that share a device type but scale power differently
@@ -117,7 +125,15 @@ func run(logger *slog.Logger) error {
 		_ = reader.Close()
 		return err
 	}
-	client := deye.NewSnapshotClientWithReader(reader, cfg.PollAttempts, profile)
+	firmware, err := profile.FirmwareVersions(identityRegisters)
+	if err != nil {
+		// Not a precondition for polling: the poll loop asks again, and until it succeeds
+		// it withholds only the series whose scale depends on the version.
+		logger.Warn("inverter firmware is unreadable at startup", "error", err)
+	} else {
+		metricsExporter.SetFirmware(firmware)
+	}
+	client := deye.NewSnapshotClientWithReader(reader, cfg.PollAttempts, profile).WithLogger(logger)
 	defer client.Close()
 
 	logger.Info("resolved inverter profile",
@@ -129,6 +145,7 @@ func run(logger *slog.Logger) error {
 		"rated_power_watts", identity.RatedPowerW,
 		"phases", identity.Phases,
 		"mppts", identity.MPPTs,
+		"firmware", exporter.FormatFirmware(firmware),
 		"metrics", len(profile.Metrics),
 	)
 
