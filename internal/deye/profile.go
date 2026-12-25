@@ -66,6 +66,9 @@ type Profile struct {
 	// acPowerUnitRegister: unit, then a metric's first register, then its scale. A unit that
 	// is not listed leaves the catalog scale in place.
 	UnitScales map[uint16]map[uint16]float64
+	// SparePVStrings are the solar inputs in the catalog above the number the inverter reports.
+	// WithPVStrings sets them.
+	SparePVStrings []string
 	// Omissions lists what the inverter can say does not apply to it. See rules.go.
 	Omissions []Omission
 	// MinRatedPowerW and MaxRatedPowerW bound, as the half-open range [min, max), the

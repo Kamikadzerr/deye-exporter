@@ -98,6 +98,14 @@ func run(logger *slog.Logger) error {
 		return err
 	}
 	identity := profile.Identity(identityRegisters)
+	pvStrings, err := deye.ParsePVStrings(cfg.PVStrings)
+	if err == nil {
+		profile, err = profile.WithPVStrings(pvStrings, identity.MPPTs)
+	}
+	if err != nil {
+		_ = reader.Close()
+		return err
+	}
 	ratingBounded := profile.MinRatedPowerW > 0 || profile.MaxRatedPowerW > 0
 	if _, ok := profile.RatedPowerW(identityRegisters); !ok && ratingBounded {
 		// Without a rating, models that share a device type but scale power differently

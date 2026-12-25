@@ -133,3 +133,20 @@ func TestParseRejectsNegativeBatteryCapacity(t *testing.T) {
 		t.Fatalf("Parse() error = %v, want battery capacity validation error", err)
 	}
 }
+
+func TestParsePVStringsOption(t *testing.T) {
+	t.Setenv("DEYE_INVERTER_HOST", "192.0.2.10")
+	if cfg, err := Parse(nil); err != nil || cfg.PVStrings != "auto" {
+		t.Errorf("default = %q, %v, want auto", cfg.PVStrings, err)
+	}
+	t.Setenv("DEYE_PV_STRINGS", "none")
+	if cfg, err := Parse(nil); err != nil || cfg.PVStrings != "none" {
+		t.Errorf("from the environment = %q, %v, want none", cfg.PVStrings, err)
+	}
+	if cfg, err := Parse([]string{"-pv-strings=1,2"}); err != nil || cfg.PVStrings != "1,2" {
+		t.Errorf("from the flag = %q, %v, want 1,2", cfg.PVStrings, err)
+	}
+	if _, err := Parse([]string{"-pv-strings=0"}); err == nil || !strings.Contains(err.Error(), "pv strings") {
+		t.Errorf("Parse(-pv-strings=0) error = %v, want a pv strings error", err)
+	}
+}

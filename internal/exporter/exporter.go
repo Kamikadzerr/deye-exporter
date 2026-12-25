@@ -57,6 +57,7 @@ type Exporter struct {
 	gauges           map[string]*prometheus.GaugeVec
 	lastSuccess      time.Time
 	firmware         firmwareState
+	spareInputs      map[string]bool // solar inputs not published until they produce power
 
 	up                   prometheus.Gauge
 	pollsTotal           *prometheus.CounterVec
@@ -80,6 +81,7 @@ func newWithClock(registry *prometheus.Registry, cfg Config, now func() time.Tim
 		definitions:      make(map[string]deye.Metric, len(cfg.Profile.Metrics)),
 		series:           make(map[string]*series, len(cfg.Profile.Metrics)),
 		lastUpdate:       make(map[string]time.Time, len(cfg.Profile.Metrics)),
+		spareInputs:      make(map[string]bool, len(cfg.Profile.SparePVStrings)),
 		gauges:           make(map[string]*prometheus.GaugeVec, len(cfg.Profile.Metrics)),
 		up: prometheus.NewGauge(prometheus.GaugeOpts{
 			Name: "deye_up",
@@ -100,6 +102,9 @@ func newWithClock(registry *prometheus.Registry, cfg Config, now func() time.Tim
 		}),
 	}
 
+	for _, input := range cfg.Profile.SparePVStrings {
+		exporter.spareInputs[input] = true
+	}
 	registry.MustRegister(exporter.up, exporter.pollsTotal, exporter.pollDuration, exporter.lastSuccessTimestamp)
 	exporter.up.Set(0)
 	exporter.pollsTotal.WithLabelValues("success").Add(0)
@@ -189,6 +194,7 @@ func (e *Exporter) Poll(ctx context.Context, source InverterSource, logger *slog
 		var values map[string]float64
 		values, err = e.decode(registers)
 		if err == nil {
+			e.dropSpareInputs(values, logger)
 			e.recordSuccess(values, e.now())
 		}
 	}

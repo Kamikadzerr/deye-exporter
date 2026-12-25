@@ -189,7 +189,11 @@ or has an unknown value, the metric stays.
 | Generator port | smart load | `deye_smart_load_power` instead of `deye_micro_inverter_power` |
 | Battery control | by voltage | no `deye_battery_shutdown_soc`, `deye_battery_restart_soc` or `deye_battery_low_soc` |
 | Battery control | no battery | no `deye_battery_*`, `deye_bms_*` or battery energy metrics from the inverter |
+| Number of solar inputs (three-phase) | fewer than the catalog has | no `deye_pv_*` series for the others, until one produces power |
 | Ex_MeterCT (single-phase) | on, with warning W04 | no `deye_external_ct_power`: the meter it is read from does not answer |
+
+No setting says that no panels are connected, so say it with `DEYE_PV_STRINGS`. With `none`, the
+`deye_pv_*` series, `deye_daily_production` and `deye_total_production` are not published.
 
 `deye_grid_connected` is the state of the inverter's grid relay. It is also 0 while the grid is
 present but the inverter has not connected to it.
@@ -223,6 +227,7 @@ Every command-line flag has a matching `DEYE_*` environment variable. Flags take
 | `-inverter-port` | `DEYE_INVERTER_PORT` | `8899` / `502` | Inverter TCP port; defaults to 8899 for `solarman` and 502 for `modbus-tcp` |
 | `-logger-serial` | `DEYE_LOGGER_SERIAL` | empty | Logger serial (`solarman` only); empty enables HTTP discovery |
 | `-battery-capacity-kwh` | `DEYE_BATTERY_CAPACITY_KWH` | `0` | Usable battery capacity in kWh for ETA calculations; zero omits the metric |
+| `-pv-strings` | `DEYE_PV_STRINGS` | `auto` | Solar inputs with panels: `none`, a list such as `1,2`, or `auto` for every input the inverter has |
 | `-http-user` | `DEYE_HTTP_USER` | `admin` | Status-page username for serial discovery (`solarman` only) |
 | `-http-password` | `DEYE_HTTP_PASSWORD` | `admin` | Status-page password for serial discovery (`solarman` only) |
 | `-web-listen-address` | `DEYE_WEB_LISTEN_ADDRESS` | `:9105` | Exporter HTTP listen address |
