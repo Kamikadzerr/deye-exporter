@@ -29,7 +29,7 @@ var SinglePhase12To16K = Profile{
 	FirmwareRegisters:   singlePhaseFirmwareRegisters,
 	FirmwareScales:      singlePhase12To16KFirmwareScales,
 	UnitScales:          singlePhaseUnitScales,
-	GridTypesWithoutL2:  singlePhaseGridTypesWithoutL2,
+	Omissions:           singlePhaseOmissions,
 	MinRatedPowerW:      singlePhaseLargeRatingW,
 	Metrics: withoutMetrics(
 		rescaledMetrics(singlePhaseMetrics, singlePhase12To16KScales),

@@ -37,6 +37,8 @@ type Metric struct {
 	Offset      float64
 	Mask        uint64
 	Aggregation Aggregation
+	// OnlyWhen publishes the metric only while the condition holds; nil means always.
+	OnlyWhen *Condition
 }
 
 // labelled returns a copy carrying one label. Chainable for the rare multi-label metric.
@@ -138,10 +140,6 @@ var singlePhaseUnitScales = map[uint16]map[uint16]float64{
 	10: singlePhase12To16KScales,
 }
 
-// singlePhaseGridTypesWithoutL2 lists the grid types with one live wire. An undocumented value
-// is not listed, so it keeps L2: a needless zero is better than a hidden leg.
-var singlePhaseGridTypesWithoutL2 = []uint16{0, 3}
-
 // SinglePhase is the low-voltage single-phase hybrid map used by the SUN-*-SG04LP1
 // family. It is the historical default, and the fallback when a single-phase unit's
 // rating cannot be read.
@@ -157,7 +155,7 @@ var SinglePhase = Profile{
 	RatedPowerRegisters: []int{singlePhaseRatedPowerLowReg, singlePhaseRatedPowerHighReg},
 	FirmwareRegisters:   singlePhaseFirmwareRegisters,
 	UnitScales:          singlePhaseUnitScales,
-	GridTypesWithoutL2:  singlePhaseGridTypesWithoutL2,
+	Omissions:           singlePhaseOmissions,
 	MaxRatedPowerW:      singlePhaseLargeRatingW,
 	Metrics:             singlePhaseMetrics,
 	RegisterBlocks: [][2]int{

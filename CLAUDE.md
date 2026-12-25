@@ -36,6 +36,7 @@ Four packages, one direction of dependency: `cmd/deye-exporter` → `internal/{c
 - `internal/deye/firmware.go` — per-family firmware registers and `SnapshotClient.Identity`, which rereads the identity block for `deye_inverter_firmware_info`.
 - `internal/deye/client.go` — `RegisterReader` (the transport seam) and `SnapshotClient`, which reads the profile's blocks in ≤100-register chunks through it. `NewReader` is the Solarman V5 transport over `github.com/snowirbis/solarman`.
 - `internal/deye/modbus_tcp.go` — `ModbusTCPReader`, the stdlib-only Modbus TCP transport, plus the `Transport*` names and `DefaultPort`. `main` picks the reader from `-transport`; nothing above the reader knows which one is in use.
+- `internal/deye/rules.go` — `Condition` and `Omission`: what the inverter says does not apply to it. Add a rule here instead of a special case in the decoder.
 - `internal/deye/decoder.go` — pure register-map → `map[string]float64`.
 - `internal/deye/discovery.go` — scrapes `cover_mid` out of `http://<host>/status.html` when no logger serial is configured.
 - `internal/exporter/` — buffering, aggregation, Prometheus registration, HTTP handlers.
@@ -55,7 +56,7 @@ Consequences:
   (single-phase `deye_load_voltage`). Do not invent new phase spellings — the dashboards
   legend on `{{phase}}` and a fourth value would silently look like a new phase.
 - A single-phase profile catalogs `l2`, but `DecodeAll` leaves it out when the unit's Grid Type
-  (`0x011E`) has one live wire (`GridTypesWithoutL2`). Decide this on the setting, never on L2
+  (`0x011E`) has one live wire (`singlePhaseOmissions`). Decide this on the setting, never on L2
   reading 0: a split-phase unit also reads 0 on a leg during an outage.
 
 ### A wrong profile is silent, so it is checked
