@@ -23,12 +23,14 @@ var ThreePhaseHV = Profile{
 	FirmwareScales:      threePhaseFirmwareScales,
 	Metrics:             threePhaseHVMetrics,
 	RegisterBlocks: [][2]int{
-		{0x0062, 0x0078},
+		{0x0062, 0x0092}, // the settings from 0x0079 on are optional
 		{0x00D2, 0x00DD},
 		{0x0202, 0x022E},
 		{0x024A, 0x028D},
 		{0x029B, 0x02AB},
 	},
+	OptionalRegisters: [][2]int{{0x0079, 0x0092}},
+	Omissions:         threePhaseOmissions,
 }
 
 var threePhaseHVMetrics = []Metric{
@@ -76,6 +78,7 @@ var threePhaseHVMetrics = []Metric{
 
 	// Grid. Three phases here, against the single-phase map's split L1/L2.
 	avg("deye_total_grid_power", "Net grid power; positive means importing", "W", RuleSigned16, 1, 0, 0x0271),
+	bitLatest("deye_grid_connected", gridConnectedHelp, 0x0228, 2),
 	avg("deye_grid_voltage", "Grid voltage", "V", RuleUnsigned16, 0.1, 0, 0x0256).labelled("phase", "l1"),
 	avg("deye_grid_voltage", "Grid voltage", "V", RuleUnsigned16, 0.1, 0, 0x0257).labelled("phase", "l2"),
 	avg("deye_grid_voltage", "Grid voltage", "V", RuleUnsigned16, 0.1, 0, 0x0258).labelled("phase", "l3"),
@@ -117,6 +120,7 @@ var threePhaseHVMetrics = []Metric{
 	// Generator port. Named for parity with the single-phase micro-inverter input so a
 	// dashboard can treat "auxiliary source is delivering power" uniformly.
 	avg("deye_micro_inverter_power", "Generator or micro-inverter input power", "W", RuleUnsigned32, 1, 0, 0x029B, 0x029F),
+	avg("deye_smart_load_power", smartLoadHelp, "W", RuleUnsigned32, 1, 0, 0x029B, 0x029F).onlyWhen(threePhaseSmartLoad),
 	latest("deye_daily_generator_production", "Generator energy produced today", "kWh", RuleUnsigned16, 0.1, 0, 0x0218),
 	latest("deye_total_generator_production", "Total lifetime generator energy produced", "kWh", RuleUnsigned32, 0.1, 0, 0x0219, 0x021A),
 

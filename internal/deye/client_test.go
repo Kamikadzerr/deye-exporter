@@ -44,7 +44,7 @@ func TestSnapshotReadsExpectedChunks(t *testing.T) {
 	if reader.calls != 4 {
 		t.Fatalf("Read calls = %d, want 4", reader.calls)
 	}
-	for _, address := range []int{0x0036, 0x0070, 0x0096, 0x00F9, 0x00FA, 0x011E, 0x0138, 0x0143} {
+	for _, address := range []int{0x0036, 0x0070, 0x0096, 0x00F9, 0x00FA, 0x011E, 0x0138, 0x0146} {
 		if _, ok := registers[address]; !ok {
 			t.Errorf("snapshot missing register 0x%04X", address)
 		}
@@ -224,5 +224,16 @@ func TestBlocksWithout(t *testing.T) {
 	want := [][2]int{{13, 20}, {30, 34}, {37, 40}, {50, 57}}
 	if !slices.Equal(got, want) {
 		t.Errorf("blocksWithout() = %v, want %v", got, want)
+	}
+}
+
+func TestThreePhaseSnapshotReadsExpectedChunks(t *testing.T) {
+	reader := &fakeReader{}
+	registers, err := NewSnapshotClientWithReader(reader, 1, ThreePhaseHV).Snapshot(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reader.calls != 5 || !has(registers, 0x0092) {
+		t.Errorf("Read calls = %d with 0x0092 read = %v, want 5 with it", reader.calls, has(registers, 0x0092))
 	}
 }

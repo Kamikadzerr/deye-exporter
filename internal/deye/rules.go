@@ -82,11 +82,57 @@ func (p Profile) applicable(registers map[int]uint16) []Metric {
 	return metrics
 }
 
-// singlePhaseOmissions lists what a single-phase unit can say it does not have.
-var singlePhaseOmissions = []Omission{{
+// The settings below have the same meaning in both families, at different addresses. Values come
+// from Deye's documents V119 (single-phase) and V105.1 (three-phase). All verified units read
+// generator (0) and percentage (1), so the other values rest on the documents alone.
+const (
+	singlePhaseGeneratorPortRegister  = 0x00EB
+	threePhaseGeneratorPortRegister   = 0x0085
+	singlePhaseBatteryControlRegister = 0x00D5
+	threePhaseBatteryControlRegister  = 0x006F
+
+	generatorPortSmartLoad = 1 // 0 generator, 2 micro-inverter
+	batteryControlVoltage  = 0 // 1 percentage
+	batteryControlNone     = 2
+)
+
+var (
+	singlePhaseSmartLoad = Condition{Register: singlePhaseGeneratorPortRegister, Values: []uint16{generatorPortSmartLoad}}
+	threePhaseSmartLoad  = Condition{Register: threePhaseGeneratorPortRegister, Values: []uint16{generatorPortSmartLoad}}
+)
+
+// familyOmissions lists what a unit of either family can say it does not have.
+func familyOmissions(smartLoad Condition, batteryControlRegister uint16) []Omission {
+	return []Omission{{
+		Reason: "the generator port feeds a load, so its power is deye_smart_load_power",
+		When:   []Condition{smartLoad},
+		Covers: coversNames("deye_micro_inverter_power"),
+	}, {
+		Reason: "the battery is managed by voltage, so the inverter does not use its SOC limits",
+		When:   []Condition{{Register: batteryControlRegister, Values: []uint16{batteryControlVoltage}}},
+		Covers: coversNames("deye_battery_shutdown_soc", "deye_battery_restart_soc", "deye_battery_low_soc"),
+	}, {
+		Reason: "there is no battery",
+		When:   []Condition{{Register: batteryControlRegister, Values: []uint16{batteryControlNone}}},
+		Covers: coversPrefixes("deye_battery_", "deye_bms_", "deye_daily_battery_", "deye_total_battery_"),
+	}}
+}
+
+var threePhaseOmissions = familyOmissions(threePhaseSmartLoad, threePhaseBatteryControlRegister)
+
+var singlePhaseOmissions = append(familyOmissions(singlePhaseSmartLoad, singlePhaseBatteryControlRegister), Omission{
 	// An undocumented grid type is not listed, so it keeps L2: a needless zero is better than a
 	// hidden leg.
 	Reason: "the installation has one live wire",
 	When:   []Condition{{Register: gridTypeRegister, Values: []uint16{0, 3}}},
 	Covers: coversLabel("phase", "l2"),
-}}
+}, Omission{
+	// Seen on a 16 kW unit without a meter: with the setting on, warning W04 (meter
+	// communication failure) appeared and the external sensor went from -1010 W to a constant 0.
+	Reason: "the external sensor is read from a meter that does not answer",
+	When: []Condition{
+		{Register: externalMeterRegister, Mask: 0x0001, Values: []uint16{1}},
+		{Register: 0x0065, Mask: 0x0008, Values: []uint16{0x0008}},
+	},
+	Covers: coversNames("deye_external_ct_power"),
+})

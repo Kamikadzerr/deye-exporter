@@ -13,9 +13,9 @@ func TestMetricCatalog(t *testing.T) {
 		profile Profile
 		want    int
 	}{
-		{SinglePhase, 84},
-		{SinglePhase12To16K, 83},
-		{ThreePhaseHV, 70},
+		{SinglePhase, 86},
+		{SinglePhase12To16K, 85},
+		{ThreePhaseHV, 72},
 	} {
 		t.Run(test.profile.Name, func(t *testing.T) {
 			if got := len(test.profile.Metrics); got != test.want {

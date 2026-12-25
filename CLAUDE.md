@@ -30,9 +30,9 @@ The Dockerfile cross-compiles on `$BUILDPLATFORM` and its final stage is `scratc
 Four packages, one direction of dependency: `cmd/deye-exporter` → `internal/{config,deye,exporter}`; `exporter` imports `deye`; `deye` and `config` import nothing local.
 
 - `internal/deye/profile.go` — `Profile` binds a catalog to its register blocks and the device-type values it decodes, plus `Identity`/`ResolveProfile` for auto-detection.
-- `internal/deye/catalog.go` — types, helpers, and the 84-metric `SinglePhase` profile.
+- `internal/deye/catalog.go` — types, helpers, and the 86-metric `SinglePhase` profile.
 - `internal/deye/catalog_single_phase_12_16k.go` — `SinglePhase12To16K`: the single-phase catalog with the scales that differ on 12 kW and larger units, derived by `rescaledMetrics` and `withoutMetrics`.
-- `internal/deye/catalog_three_phase.go` — the 70-metric `ThreePhaseHV` profile.
+- `internal/deye/catalog_three_phase.go` — the 72-metric `ThreePhaseHV` profile.
 - `internal/deye/firmware.go` — per-family firmware registers and `SnapshotClient.Identity`, which rereads the identity block for `deye_inverter_firmware_info`.
 - `internal/deye/client.go` — `RegisterReader` (the transport seam) and `SnapshotClient`, which reads the profile's blocks in ≤100-register chunks through it. `NewReader` is the Solarman V5 transport over `github.com/snowirbis/solarman`.
 - `internal/deye/modbus_tcp.go` — `ModbusTCPReader`, the stdlib-only Modbus TCP transport, plus the `Transport*` names and `DefaultPort`. `main` picks the reader from `-transport`; nothing above the reader knows which one is in use.
@@ -153,7 +153,7 @@ The exception is `Profile.OptionalRegisters`: settings that carry no metric. An 
 
 ## Conventions
 
-- **Adding or changing a metric** means three coordinated edits in the profile you are touching: the entry in its catalog file, an address inside one of that profile's `RegisterBlocks` (`catalog_test.go` fails otherwise), and its pinned count in `catalog_test.go` (84 single-phase, 83 single-phase-12-16k, 70 three-phase). `SinglePhase12To16K` is derived from the single-phase catalog, so a single-phase metric lands in both unless it is listed in `singlePhase12To16KOmitted` (with the evidence that the larger units do not report it); a register whose scale differs on the larger units goes in `singlePhase12To16KScales` and its test, with the V×I≈P evidence. Adding a labelled series also means matching label keys across every metric of that name.
+- **Adding or changing a metric** means three coordinated edits in the profile you are touching: the entry in its catalog file, an address inside one of that profile's `RegisterBlocks` (`catalog_test.go` fails otherwise), and its pinned count in `catalog_test.go` (86 single-phase, 85 single-phase-12-16k, 72 three-phase). `SinglePhase12To16K` is derived from the single-phase catalog, so a single-phase metric lands in both unless it is listed in `singlePhase12To16KOmitted` (with the evidence that the larger units do not report it); a register whose scale differs on the larger units goes in `singlePhase12To16KScales` and its test, with the V×I≈P evidence. Adding a labelled series also means matching label keys across every metric of that name.
 - Register addresses are always hex-literal and 4-wide: `0x00BA`.
 - Identifiers are spelled out, not abbreviated — `response`, `registers`, `definition`, `discoveryCancel`. Single letters appear only as method receivers. Match this; it is consistent across the whole codebase.
 - Tests are stdlib-only table/fake style. No testify, no mocking framework. Inject a clock via `newWithClock` and a transport via `NewSnapshotClientWithReader`.

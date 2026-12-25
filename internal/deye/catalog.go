@@ -95,6 +95,17 @@ func lowByteLatest(name, help, unit string, register uint16) Metric {
 	return Metric{Name: name, Help: help, Unit: unit, Rule: RuleUnsigned16, Scale: 1, Registers: []uint16{register}, Mask: 0x00FF, Aggregation: Latest}
 }
 
+// bitLatest reads one bit as 0 or 1.
+func bitLatest(name, help string, register uint16, bit uint) Metric {
+	return Metric{Name: name, Help: help, Rule: RuleUnsigned16, Scale: 1 / float64(uint16(1)<<bit), Registers: []uint16{register}, Mask: 1 << bit, Aggregation: Latest}
+}
+
+// onlyWhen returns a copy that is published only while the condition holds.
+func (m Metric) onlyWhen(condition Condition) Metric {
+	m.OnlyWhen = &condition
+	return m
+}
+
 func maskedLatest(name, help string, register uint16) Metric {
 	return Metric{Name: name, Help: help, Rule: RuleUnsigned16, Scale: 1, Registers: []uint16{register}, Mask: 1, Aggregation: Latest}
 }
@@ -120,6 +131,9 @@ const (
 	// 3 single-phase 120 V. It reads 0 on the 8 kW and the 16 kW unit, both on 230 V, where
 	// every L2 register has only ever read 0. The other values rest on the document alone.
 	gridTypeRegister = 0x011E
+
+	// externalMeterRegister holds the Ex_MeterCT setting in bit 0 (register 326 in V119).
+	externalMeterRegister = 0x0146
 )
 
 // singlePhaseUnitScales follows the unit the inverter states, because neither the rating nor
@@ -162,13 +176,19 @@ var SinglePhase = Profile{
 		{0x0036, 0x0070}, // from acPowerUnitRegister
 		{0x0096, 0x00F9},
 		{0x00FA, 0x011E}, // to gridTypeRegister
-		{0x0138, 0x0143},
+		{0x0138, 0x0146}, // to externalMeterRegister
 	},
 	OptionalRegisters: [][2]int{
 		{0x0036, 0x003E}, // acPowerUnitRegister
 		{0x0118, 0x011E}, // gridTypeRegister
+		{0x0144, 0x0146}, // externalMeterRegister
 	},
 }
+
+const (
+	smartLoadHelp     = "Power delivered to the smart load on the generator port; published instead of deye_micro_inverter_power while the port is set to that use"
+	gridConnectedHelp = "Whether the inverter's grid relay is closed; 0 while the grid is present but not connected, too"
+)
 
 var singlePhaseMetrics = []Metric{
 	// Solar.
@@ -181,6 +201,7 @@ var singlePhaseMetrics = []Metric{
 	latest("deye_daily_production", "Solar energy produced today", "kWh", RuleUnsigned16, 0.1, 0, 0x006C),
 	latest("deye_total_production", "Total lifetime solar energy produced", "kWh", RuleUnsigned32, 0.1, 0, 0x0060, 0x0061),
 	avg("deye_micro_inverter_power", "Micro-inverter or generator input power", "W", RuleUnsigned16, 1, 0, 0x00A6),
+	avg("deye_smart_load_power", smartLoadHelp, "W", RuleUnsigned16, 1, 0, 0x00A6).onlyWhen(singlePhaseSmartLoad),
 
 	// Battery.
 	avg("deye_battery_voltage", "Battery pack voltage", "V", RuleUnsigned16, 0.01, 0, 0x00B7),
@@ -220,6 +241,7 @@ var singlePhaseMetrics = []Metric{
 	// between the two halves of this counter, so the pair is deliberately not contiguous.
 	latest("deye_total_energy_bought", "Total lifetime energy imported from grid", "kWh", RuleUnsigned32, 0.1, 0, 0x004E, 0x0050),
 	latest("deye_total_energy_sold", "Total lifetime energy exported to grid", "kWh", RuleUnsigned32, 0.1, 0, 0x0051, 0x0052),
+	bitLatest("deye_grid_connected", gridConnectedHelp, 0x00C2, 0),
 	latest("deye_total_grid_production", "Total grid production energy", "kWh", RuleSigned32, 0.1, 0, 0x003F, 0x0040),
 
 	// Load.

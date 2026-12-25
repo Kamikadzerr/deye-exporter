@@ -61,8 +61,14 @@ func TestL2IsPublishedOnlyWhereTheGridTypeHasIt(t *testing.T) {
 				if total == 0 || published != want {
 					t.Errorf("published %d of %d L2 series, want %d", published, total, want)
 				}
-				if others := len(values) - published; others != len(profile.Metrics)-total {
-					t.Errorf("published %d series besides L2, want all %d", others, len(profile.Metrics)-total)
+				wantOthers := -total
+				for _, metric := range profile.Metrics {
+					if metric.OnlyWhen == nil {
+						wantOthers++
+					}
+				}
+				if others := len(values) - published; others != wantOthers {
+					t.Errorf("published %d series besides L2, want all %d", others, wantOthers)
 				}
 			})
 		}
