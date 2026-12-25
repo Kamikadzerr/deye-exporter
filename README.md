@@ -188,9 +188,11 @@ as its number.
 
 `deye_inverter_setting_register{register}` is the raw value of every register in the inverter's
 settings area (139 on single-phase, 373 on three-phase), so that a change of a setting without a
-name is recorded too. The area is read at startup and every five minutes, one block per poll, and a
-change counts after a second read confirms it. `deye_inverter_settings_last_read_timestamp_seconds` shows how fresh the
-values are. To find what changed:
+name is recorded too. The area is read at startup and every five minutes, one block of up to 100
+registers per poll, and a change counts after a second read confirms it. A block that your model
+does not answer is reported once in the log and has no series; the others are recorded.
+`deye_inverter_settings_last_read_timestamp_seconds` shows how fresh the values are. To find what
+changed:
 
 ```promql
 changes(deye_inverter_setting_register[1d]) > 0
@@ -201,17 +203,22 @@ All settings of the inverter are visible to anyone who can open `/metrics`.
 ### What is left out, and why
 
 The exporter reads the inverter's settings with every snapshot and leaves out what the inverter
-says does not apply. It never does this because a value reads zero. If a setting cannot be read,
-or has an unknown value, the metric stays.
+says does not apply. A value that reads zero is never the reason. If a setting cannot be read, or
+has an unknown value, the metric stays. The log says when a rule starts or stops leaving metrics
+out, and why.
 
 | Setting | Value | Effect |
 | --- | --- | --- |
-| Grid Type (single-phase) | one live wire | no `l2` series |
+| Grid Type (single-phase) | one live wire, and no voltage on L2 | no `l2` series |
 | Generator port | smart load | `deye_smart_load_power` instead of `deye_micro_inverter_power` |
 | Battery control | by voltage | no `deye_battery_shutdown_soc`, `deye_battery_restart_soc` or `deye_battery_low_soc` |
 | Battery control | no battery | no `deye_battery_*`, `deye_bms_*` or battery energy metrics from the inverter |
 | Number of solar inputs (three-phase) | fewer than the catalog has | no `deye_pv_*` series for the others, until one produces power |
 | Ex_MeterCT (single-phase) | on, with warning W04 | no `deye_external_ct_power`: the meter it is read from does not answer |
+
+Some models or firmware versions do not answer all of these settings. The exporter notices this in
+the first polls: three polls fail for each missing group of settings, a warning names the
+registers, and polling goes on without them. They are tried again every five minutes.
 
 No setting says that no panels are connected, so say it with `DEYE_PV_STRINGS`. With `none`, the
 `deye_pv_*` series, `deye_daily_production` and `deye_total_production` are not published.

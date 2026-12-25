@@ -52,7 +52,7 @@ func TestL2IsPublishedOnlyWhereTheGridTypeHasIt(t *testing.T) {
 	for _, profile := range []Profile{SinglePhase, SinglePhase12To16K} {
 		for _, test := range tests {
 			t.Run(profile.Name+"/"+test.name, func(t *testing.T) {
-				values := seriesFor(t, profile, map[int]uint16{0x011E: test.gridType})
+				values := seriesFor(t, profile, map[int]uint16{0x011E: test.gridType, 0x0097: 0, 0x009B: 0})
 				published, total := countPhase(profile, values, "l2")
 				want := 0
 				if test.wantL2 {
@@ -77,7 +77,7 @@ func TestL2IsPublishedOnlyWhereTheGridTypeHasIt(t *testing.T) {
 
 // Without the register there is no evidence that L2 is unused, so it stays.
 func TestL2StaysWhenTheGridTypeIsUnknown(t *testing.T) {
-	values := seriesFor(t, SinglePhase, nil)
+	values := seriesFor(t, SinglePhase, map[int]uint16{0x0097: 0, 0x009B: 0})
 	if published, total := countPhase(SinglePhase, values, "l2"); published != total {
 		t.Errorf("published %d of %d L2 series, want all", published, total)
 	}
@@ -93,8 +93,25 @@ func TestThreePhaseAlwaysHasL2(t *testing.T) {
 
 func TestGridTypeIsReadWithTheValues(t *testing.T) {
 	for _, profile := range []Profile{SinglePhase, SinglePhase12To16K} {
-		if !coveredByBlocks(profile, 0x011E) {
-			t.Errorf("%s decides on 0x011E but never reads it", profile.Name)
+		for _, address := range []uint16{0x011E, 0x0097, 0x009B} {
+			if !coveredByBlocks(profile, address) {
+				t.Errorf("%s decides on 0x%04X but never reads it", profile.Name, address)
+			}
+		}
+	}
+}
+
+// Grid type 0 is also what a unit reads that does not implement the register. Voltage on L2 is
+// better evidence than that.
+func TestL2StaysWhereItHasVoltage(t *testing.T) {
+	for _, profile := range []Profile{SinglePhase, SinglePhase12To16K} {
+		for _, voltage := range []int{0x0097, 0x009B} { // grid and inverter output, L2 to N
+			registers := map[int]uint16{0x011E: 0, 0x0097: 0, 0x009B: 0}
+			registers[voltage] = 1213
+			values := seriesFor(t, profile, registers)
+			if published, total := countPhase(profile, values, "l2"); published != total {
+				t.Errorf("%s: voltage at 0x%04X, but only %d of %d L2 series are published", profile.Name, voltage, published, total)
+			}
 		}
 	}
 }

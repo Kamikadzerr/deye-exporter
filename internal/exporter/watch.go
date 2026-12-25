@@ -14,7 +14,8 @@ const (
 	// settingsRefreshInterval spaces the rounds through the settings area. They share the logger
 	// with the poll loop, and settings change rarely.
 	settingsRefreshInterval = 5 * time.Minute
-	// settingsReadAttempts is how many reads in a row may fail before a round is given up.
+	// settingsReadAttempts is how many reads of a block in a row may fail before the round goes on
+	// without it.
 	settingsReadAttempts = 3
 )
 
@@ -29,10 +30,14 @@ type watchState struct {
 	startedAt  time.Time      // of the present or last round
 	pending    [][2]int       // blocks still to read in this round
 	candidates map[int]uint16 // differed in the first pending block; the next read confirms them
-	failures   int            // reads failed in a row
+	failures   int            // reads of the first pending block that failed in a row
 	postponed  bool           // gave way to a firmware read once
+	incomplete bool           // this round skipped a block the inverter has answered before
 
-	completedAt time.Time // of the last round that read every block
+	answered map[[2]int]bool // blocks the inverter has answered at least once
+	silent   map[[2]int]bool // blocks skipped in the last round that reached them
+
+	completedAt time.Time // of the last round that read every block the inverter has
 	confirmed   map[int]uint16
 	published   map[int]uint16
 }
@@ -52,6 +57,8 @@ func newWatchState(registry *prometheus.Registry, profile deye.Profile) watchSta
 		registers: profile.WatchedRegisters(),
 		raw:       raw,
 		lastRead:  lastRead,
+		answered:  make(map[[2]int]bool),
+		silent:    make(map[[2]int]bool),
 		confirmed: make(map[int]uint16),
 		published: make(map[int]uint16),
 	}
@@ -61,7 +68,11 @@ func newWatchState(registry *prometheus.Registry, profile deye.Profile) watchSta
 // more than one request, and a round every five minutes. A block in which something differed is
 // read once more on the next poll, because an inverter that restarts can answer with garbage and
 // a change counts only when a second read agrees. A register that keeps changing is not chased
-// further. A failed read is tried again on the next poll, three times in a row at most.
+// further.
+//
+// A failed read is tried again on the next poll, three times in a row at most. Then the round goes
+// on without the block, because models differ in how far their settings reach. A block skipped
+// that way gets one try in each following round, and is reported only once.
 //
 // It runs after the poll is recorded, so a failure changes nothing else. When this poll already
 // read the firmware it waits for the next one, so that two slow reads do not add up to a gap in
@@ -77,16 +88,25 @@ func (e *Exporter) refreshSettings(ctx context.Context, source SettingsSource, f
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if err != nil {
-		e.watch.failures++
-		if e.watch.failures == settingsReadAttempts {
-			e.watch.failures, e.watch.pending, e.watch.candidates = 0, nil, nil
-			if ctx.Err() == nil {
-				logger.Warn("inverter settings read failed", "error", err, "attempts", settingsReadAttempts, "next_round_in", settingsRefreshInterval.String())
-			}
+		if ctx.Err() != nil {
+			return
 		}
+		e.watch.failures++
+		if e.watch.failures < settingsReadAttempts && !e.watch.silent[block] {
+			return
+		}
+		if !e.watch.silent[block] {
+			e.watch.silent[block] = true
+			logger.Warn("inverter does not answer a block of its settings; it is tried again in every round", "error", err,
+				"registers", formatRegister(block[0])+"-"+formatRegister(block[1]), "round_every", settingsRefreshInterval.String())
+		}
+		e.watch.incomplete = e.watch.incomplete || e.watch.answered[block]
+		e.finishBlock()
 		return
 	}
 	e.watch.failures = 0
+	e.watch.answered[block] = true
+	delete(e.watch.silent, block)
 
 	confirming := e.watch.candidates != nil
 	differing := make(map[int]uint16)
@@ -113,9 +133,14 @@ func (e *Exporter) refreshSettings(ctx context.Context, source SettingsSource, f
 		e.watch.candidates = differing
 		return
 	}
-	e.watch.candidates = nil
+	e.finishBlock()
+}
+
+// finishBlock goes on to the next block of the round. The caller holds e.mu.
+func (e *Exporter) finishBlock() {
+	e.watch.failures, e.watch.candidates = 0, nil
 	e.watch.pending = e.watch.pending[1:]
-	if len(e.watch.pending) == 0 {
+	if len(e.watch.pending) == 0 && !e.watch.incomplete && len(e.watch.answered) > 0 {
 		e.watch.completedAt = e.now()
 	}
 }
@@ -126,7 +151,7 @@ func (e *Exporter) nextSettingsBlock(firmwareRead bool) ([2]int, bool) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if len(e.watch.pending) == 0 && (e.watch.startedAt.IsZero() || now.Sub(e.watch.startedAt) >= settingsRefreshInterval) {
-		e.watch.startedAt = now
+		e.watch.startedAt, e.watch.incomplete = now, false
 		e.watch.pending = e.watch.blocks
 	}
 	if len(e.watch.pending) == 0 {

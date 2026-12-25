@@ -29,6 +29,9 @@ type inverterFake struct {
 	oddRead map[int]uint16
 	// failReads makes that many settings reads fail.
 	failReads int
+	// missingBlock is the start of a settings block this inverter does not answer.
+	missingBlock int
+	missingReads int
 }
 
 func (f *inverterFake) Snapshot(context.Context) (map[int]uint16, error) {
@@ -45,6 +48,10 @@ func (f *inverterFake) Settings(_ context.Context, block [2]int) (map[int]uint16
 	if f.failReads > 0 {
 		f.failReads--
 		return nil, errors.New("timeout")
+	}
+	if block[0] == f.missingBlock {
+		f.missingReads++
+		return nil, errors.New("illegal data address")
 	}
 	if f.settingsErr != nil {
 		return nil, f.settingsErr

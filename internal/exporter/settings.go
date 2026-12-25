@@ -13,6 +13,7 @@ type settingsState struct {
 	pending   map[string]string // seen once, waiting for a second snapshot
 	confirmed map[string]string
 	published map[string]string
+	omissions map[string]bool // reasons why metrics are left out at present
 }
 
 func newSettingsState(registry *prometheus.Registry) settingsState {
@@ -26,7 +27,28 @@ func newSettingsState(registry *prometheus.Registry) settingsState {
 		pending:   make(map[string]string),
 		confirmed: make(map[string]string),
 		published: make(map[string]string),
+		omissions: make(map[string]bool),
 	}
+}
+
+// logOmissions reports when a rule starts or stops leaving metrics out. Without it a metric that
+// disappeared would look like a fault.
+func (e *Exporter) logOmissions(registers map[int]uint16, logger *slog.Logger) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	active := make(map[string]bool)
+	for _, reason := range e.catalog.ActiveOmissions(registers) {
+		active[reason] = true
+		if !e.settings.omissions[reason] {
+			logger.Info("leaving out metrics that do not apply", "reason", reason)
+		}
+	}
+	for reason := range e.settings.omissions {
+		if !active[reason] {
+			logger.Info("publishing metrics again", "no_longer", reason)
+		}
+	}
+	e.settings.omissions = active
 }
 
 // recordSettings takes the named settings from a snapshot. A new value counts once two snapshots

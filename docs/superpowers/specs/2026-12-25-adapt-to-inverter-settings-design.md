@@ -1,7 +1,7 @@
 # Adapt to the inverter's settings, record their changes, and publish the dashboards
 
 Status: reviewed by the owner on 2026-12-25, with two changes: the detail dashboard keeps Grafana's v2
-format, and the generator script may stay local. Nothing here is built yet.
+format, and the generator script may stay local. Parts 1 and 2 are built; the dashboards are not.
 
 ## Why
 
@@ -58,10 +58,10 @@ rule always belong together. Extending existing blocks covers them, with no extr
 three-phase. Everything else is already read. All three live units answer these registers.
 
 **An inverter that does not answer the added registers must keep all its metrics.** A snapshot
-fails as a whole, so the added parts are optional. If three polls in a row fail with them and work
-without them, the exporter goes on without them, logs one warning, and tries them again every five
-minutes. Once an inverter has answered them, they are never dropped: they hold the power step, and
-losing it in a short outage could store values at the wrong scale. The same applies to
+fails as a whole, so the added parts are optional, each on its own. If three polls fail because of
+one part, the exporter goes on without that part, logs one warning, and tries it again every five
+minutes. Once an inverter has answered a part, it is never dropped: one of them holds the power
+step, and losing it in a short outage could store values at the wrong scale. The same applies to
 `0x0118`-`0x011E`, which the L2 commit added, and to `0x0036`-`0x003E`, already released.
 
 | Subject | Single-phase | Three-phase HV | Behaviour |
@@ -70,7 +70,7 @@ losing it in a short outage could store values at the wrong scale. The same appl
 | Generator port | `0x00EB`: 0 generator, 1 smart load, 2 micro-inverter | `0x0085`, same values | At 1, publish the power as `deye_smart_load_power` instead of `deye_micro_inverter_power` |
 | Battery control | `0x00D5`: 0 by voltage, 1 by percentage, 2 no battery | `0x006F`, same values | At 0, leave out the three SOC limits. At 2, leave out all `deye_battery_*`, `deye_bms_*` and battery energy metrics that come from the inverter |
 | External meter | `0x0146` bit 0 on, and warning W04 (`0x0065` bit 3) | none: no equivalent setting is known | While both are set, leave out `deye_external_ct_power` |
-| Second live wire | `0x011E` | not needed | Already done in the commit this builds on |
+| Second live wire | `0x011E`, and no voltage in `0x0097` and `0x009B` | not needed | Leave out `l2` |
 | Solar inputs | user option only | number of inputs in `0x0016`, and user option | Leave out inputs above that number |
 
 ### Solar option
@@ -118,10 +118,11 @@ the sample value and not a label, so a register that changes often costs nothing
 
 - The area is read at startup and every five minutes, outside the snapshot, on the poll loop's own
   goroutine, one block of up to 100 registers per poll. A failed read never fails a poll or changes
-  `deye_up`. It keeps the last known values and is tried again on the next poll, and after three
-  failures in a row at the next interval.
-- Here too, a changed value counts only after a second read, on the next successful poll, gives the
-  same value.
+  `deye_up`. It keeps the last known values and is tried again on the next poll. After three
+  failures in a row the round goes on with the next block, and the failed one gets one try per
+  round until it answers.
+- Here too, a changed value counts only after a second read gives the same value, with no failed
+  poll in between.
 - The list of live registers left out for three-phase is a first version, based on two readings. This
   does not hold up the release: a live register that slipped in only adds noise to the
   settings-changes panel and the log. The list is trimmed after the first day in use.

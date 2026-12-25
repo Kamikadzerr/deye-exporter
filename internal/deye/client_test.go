@@ -83,16 +83,30 @@ func TestSnapshotRejectsShortRead(t *testing.T) {
 // partialReader answers like an inverter that does not have some registers, or, while down, like
 // one that cannot be reached at all.
 type partialReader struct {
-	missing [2]int
+	missing [][2]int
 	down    bool
+	// lost says which reads get no answer, one character per read that starts at the register: x
+	// is lost, anything else is answered. Reads after the last character are answered.
+	lost map[int]string
+	// requests lists start and count of every read.
+	requests [][2]int
 }
 
 func (r *partialReader) Read(start, count int) (map[int]uint16, error) {
+	r.requests = append(r.requests, [2]int{start, count})
 	if r.down {
 		return nil, errors.New("timeout")
 	}
-	if r.missing != [2]int{} && start <= r.missing[1] && start+count-1 >= r.missing[0] {
-		return nil, errors.New("illegal data address")
+	if pattern := r.lost[start]; pattern != "" {
+		r.lost[start] = pattern[1:]
+		if pattern[0] == 'x' {
+			return nil, errors.New("timeout")
+		}
+	}
+	for _, missing := range r.missing {
+		if start <= missing[1] && start+count-1 >= missing[0] {
+			return nil, errors.New("illegal data address")
+		}
 	}
 	values := make(map[int]uint16, count)
 	for address := start; address < start+count; address++ {
@@ -121,7 +135,7 @@ func has(registers map[int]uint16, address int) bool {
 }
 
 func TestSnapshotGoesOnWithoutOptionalRegisters(t *testing.T) {
-	poll, log := optionalFixture(&partialReader{missing: [2]int{0x0118, 0x011E}})
+	poll, log := optionalFixture(&partialReader{missing: [][2]int{{0x0118, 0x011E}}})
 	for number := 1; number <= 3; number++ {
 		if _, err := poll(); err == nil {
 			t.Fatalf("poll %d succeeded; three failures should come before giving up the registers", number)
@@ -142,12 +156,12 @@ func TestSnapshotGoesOnWithoutOptionalRegisters(t *testing.T) {
 }
 
 func TestSnapshotTriesOptionalRegistersAgain(t *testing.T) {
-	reader := &partialReader{missing: [2]int{0x0118, 0x011E}}
+	reader := &partialReader{missing: [][2]int{{0x0118, 0x011E}}}
 	poll, _ := optionalFixture(reader)
 	for range 4 {
 		_, _ = poll()
 	}
-	reader.missing = [2]int{}
+	reader.missing = nil
 	// Poll 3 gave the registers up; the next try is 60 polls, five minutes, after it.
 	for number := 5; number <= 62; number++ {
 		if registers, err := poll(); err != nil || has(registers, 0x011E) {
@@ -169,7 +183,7 @@ func TestAnsweredOptionalRegistersAreNeverDropped(t *testing.T) {
 	if _, err := poll(); err != nil {
 		t.Fatal(err)
 	}
-	reader.missing = [2]int{0x0036, 0x003E}
+	reader.missing = [][2]int{{0x0036, 0x003E}}
 	for number := 1; number <= 20; number++ {
 		if _, err := poll(); err == nil {
 			t.Fatalf("poll %d went on without registers this inverter has answered", number)
@@ -205,13 +219,6 @@ func TestOptionalRegistersHoldNoMetric(t *testing.T) {
 					}
 				}
 			}
-			inside := false
-			for _, block := range profile.RegisterBlocks {
-				inside = inside || (optional[0] >= block[0] && optional[1] <= block[1])
-			}
-			if !inside {
-				t.Errorf("%s: optional registers 0x%04X-0x%04X are not inside one block", profile.Name, optional[0], optional[1])
-			}
 		}
 	}
 	if len(SinglePhase.OptionalRegisters) == 0 || len(SinglePhase12To16K.OptionalRegisters) == 0 {
@@ -235,5 +242,94 @@ func TestThreePhaseSnapshotReadsExpectedChunks(t *testing.T) {
 	}
 	if reader.calls != 5 || !has(registers, 0x0092) {
 		t.Errorf("Read calls = %d with 0x0092 read = %v, want 5 with it", reader.calls, has(registers, 0x0092))
+	}
+}
+
+// The power step decides a scale, so it must not go with a newer setting that a unit lacks.
+func TestPowerStepSurvivesTheLossOfOtherSettings(t *testing.T) {
+	for _, test := range []struct {
+		name    string
+		missing [][2]int
+		polls   int // that may fail first
+	}{
+		{"grid type", [][2]int{{0x0118, 0x011E}}, 3},
+		{"external meter", [][2]int{{0x0144, 0x0146}}, 3},
+		{"both", [][2]int{{0x0118, 0x011E}, {0x0144, 0x0146}}, 6},
+	} {
+		poll, log := optionalFixture(&partialReader{missing: test.missing})
+		for range test.polls {
+			_, _ = poll()
+		}
+		for number := range 200 { // over the attempts to read them again
+			registers, err := poll()
+			if err != nil {
+				t.Fatalf("%s: poll %d after giving up: %v", test.name, number+1, err)
+			}
+			if !has(registers, 0x0036) {
+				t.Fatalf("%s: poll %d lost the power step", test.name, number+1)
+			}
+			for _, missing := range test.missing {
+				if has(registers, missing[0]) {
+					t.Fatalf("%s: 0x%04X was read", test.name, missing[0])
+				}
+			}
+		}
+		if warnings := strings.Count(log.String(), "level=WARN"); warnings != len(test.missing) {
+			t.Errorf("%s: %d warnings, want one per range:\n%s", test.name, warnings, log)
+		}
+	}
+}
+
+// A busy logger loses requests at random. That says nothing about the settings registers.
+func TestFailuresElsewhereDoNotCostTheSettings(t *testing.T) {
+	for _, test := range []struct {
+		start int
+		lost  string // in every poll; the first two are its two attempts
+	}{{0x0096, "xx"}, {0x0036, "xx"}, {0x00FA, "xx"}, {0x0096, "xx.x"}} {
+		start := test.start
+		reader := &partialReader{lost: make(map[int]string)}
+		poll, log := optionalFixture(reader)
+		for number := range 10 {
+			reader.lost[start] = test.lost
+			if _, err := poll(); err == nil {
+				t.Fatalf("block 0x%04X: poll %d succeeded", start, number+1)
+			}
+			reader.lost[start] = ""
+		}
+		registers, err := poll()
+		if err != nil || !has(registers, 0x0036) || !has(registers, 0x011E) || !has(registers, 0x0146) {
+			t.Errorf("block 0x%04X: error %v, settings read = %v %v %v, want all", start, err, has(registers, 0x0036), has(registers, 0x011E), has(registers, 0x0146))
+		}
+		if strings.Contains(log.String(), "WARN") {
+			t.Errorf("block 0x%04X: lost requests were reported as missing registers:\n%s", start, log)
+		}
+	}
+}
+
+// The client blames a range when its request fails with it and works without it. That needs the
+// range in one request, and no second range in the same one.
+func TestEachOptionalRangeHasItsOwnRequest(t *testing.T) {
+	for _, profile := range profiles {
+		reader := &partialReader{}
+		if _, err := NewSnapshotClientWithReader(reader, 1, profile).Snapshot(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		owners := make(map[int][2]int)
+		for _, registers := range profile.OptionalRegisters {
+			optional, found := optionalRange{registers: registers}, false
+			for _, request := range reader.requests {
+				if !optional.isIn([2]int{request[0], request[0] + request[1] - 1}) {
+					continue
+				}
+				found = true
+				if other, taken := owners[request[0]]; taken {
+					t.Errorf("%s: %s shares a request with 0x%04X-0x%04X", profile.Name, &optional, other[0], other[1])
+				}
+				owners[request[0]] = registers
+			}
+			if !found {
+				t.Errorf("%s: %s is not inside one request", profile.Name, &optional)
+			}
+		}
 	}
 }

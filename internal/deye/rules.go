@@ -30,7 +30,8 @@ func masked(value, mask uint16) uint16 {
 }
 
 // Omission leaves out the metrics it covers while all its conditions hold, because the inverter
-// itself says they do not apply. Never base one on a measurement that reads zero.
+// itself says they do not apply. A measurement that reads zero is never enough for one; it can
+// only be asked for in addition to a setting, where a value that is not zero would disprove it.
 type Omission struct {
 	// Reason says why the metrics do not apply.
 	Reason string
@@ -59,6 +60,17 @@ func coversPrefixes(prefixes ...string) func(Metric) bool {
 
 func coversLabel(key, value string) func(Metric) bool {
 	return func(metric Metric) bool { return metric.Labels[key] == value }
+}
+
+// ActiveOmissions gives the reasons why metrics are left out of this snapshot.
+func (p Profile) ActiveOmissions(registers map[int]uint16) []string {
+	var reasons []string
+	for _, omission := range p.Omissions {
+		if omission.holds(registers) {
+			reasons = append(reasons, omission.Reason)
+		}
+	}
+	return reasons
 }
 
 // applicable returns the metrics that apply to the inverter this snapshot came from.
@@ -124,7 +136,13 @@ var singlePhaseOmissions = append(familyOmissions(singlePhaseSmartLoad, singlePh
 	// An undocumented grid type is not listed, so it keeps L2: a needless zero is better than a
 	// hidden leg.
 	Reason: "the installation has one live wire",
-	When:   []Condition{{Register: gridTypeRegister, Values: []uint16{0, 3}}},
+	When: []Condition{
+		{Register: gridTypeRegister, Values: []uint16{0, 3}},
+		// 0 is also what a unit reads that does not implement the register, so both voltages
+		// between L2 and neutral, on the grid and on the inverter's output, must agree.
+		{Register: 0x0097, Values: []uint16{0}},
+		{Register: 0x009B, Values: []uint16{0}},
+	},
 	Covers: coversLabel("phase", "l2"),
 }, Omission{
 	// Seen on a 16 kW unit without a meter: with the setting on, warning W04 (meter

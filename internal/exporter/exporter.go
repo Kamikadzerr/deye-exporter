@@ -206,6 +206,7 @@ func (e *Exporter) Poll(ctx context.Context, source InverterSource, logger *slog
 		if err == nil {
 			e.dropSpareInputs(values, logger)
 			e.recordSuccess(values, e.now())
+			e.logOmissions(registers, logger)
 			e.recordSettings(registers, logger)
 			e.refreshSettings(ctx, source, firmwareRead, logger)
 		}
@@ -241,9 +242,13 @@ func (e *Exporter) recordSuccess(values map[string]float64, now time.Time) {
 	e.lastSuccessTimestamp.Set(float64(now.Unix()))
 }
 
+// recordFailure also forgets settings that were seen once. An inverter that restarts can answer
+// with the same garbage before and after an outage, and that must not count as two readings.
 func (e *Exporter) recordFailure() {
 	e.mu.Lock()
 	e.firmware.confirmed = false
+	clear(e.settings.pending)
+	e.watch.candidates = nil
 	e.mu.Unlock()
 	e.up.Set(0)
 	e.pollsTotal.WithLabelValues("error").Inc()

@@ -59,7 +59,8 @@ Consequences:
   legend on `{{phase}}` and a fourth value would silently look like a new phase.
 - A single-phase profile catalogs `l2`, but `DecodeAll` leaves it out when the unit's Grid Type
   (`0x011E`) has one live wire (`singlePhaseOmissions`). Decide this on the setting, never on L2
-  reading 0: a split-phase unit also reads 0 on a leg during an outage.
+  reading 0 alone: a split-phase unit also reads 0 on a leg during an outage. Voltage on L2
+  overrules the setting, because 0 is also what a unit reads that does not implement `0x011E`.
 
 ### A wrong profile is silent, so it is checked
 
@@ -131,7 +132,7 @@ A Modbus TCP response does not repeat the start register it answers, so a late r
 
 Firmware versions follow the same split: `refreshFirmware` rereads the identity block every five minutes, between a successful snapshot and its decoding, on the poll loop's own goroutine, because `ModbusTCPReader` has no lock and is not safe for concurrent use. It must stay outside the snapshot: a failed firmware read may not fail a poll, change `deye_up`, or drop the last known version. A block whose device type does not fit the profile is rejected, since an inverter restarting after an update can answer with garbage.
 
-The settings area (`refreshSettings`, `internal/exporter/watch.go`) works the same way: a round every five minutes, on the poll goroutine, after the poll is recorded. It reads one block per poll and tries a failed one again on the next: reading the whole area at once failed on every try against slow loggers. It must stay outside the snapshot, and it waits one poll when the firmware was read in this one. Named settings (`recordSettings`) come from the snapshot itself. Both count a change only when two readings agree. Setting names, their values and the register label are stored history: add to them, never rename them.
+The settings area (`refreshSettings`, `internal/exporter/watch.go`) works the same way: a round every five minutes, on the poll goroutine, after the poll is recorded. It reads one block per poll and tries a failed one again on the next: reading the whole area at once failed on every try against slow loggers. After three failures the round goes on without the block, because models differ in how far their settings reach. It must stay outside the snapshot, and it waits one poll when the firmware was read in this one. Named settings (`recordSettings`) come from the snapshot itself. Both count a change only when two readings agree with no failed poll between them, because an inverter that restarts can answer with the same garbage before and after an outage. Setting names, their values and the register label are stored history: add to them, never rename them.
 
 ### Scales can follow the firmware
 
@@ -147,7 +148,7 @@ Prefer a register that states the scale over a version. Single-phase units give 
 
 `readAll` discards the entire snapshot if any block errors *or* returns fewer registers than requested; `DecodeAll` fails the whole snapshot if any single metric's register is missing. There is no partial publish. A newly added metric whose register the device doesn't answer will silently kill every metric.
 
-The exception is `Profile.OptionalRegisters`: settings that carry no metric. An inverter that has never answered them is polled without them after three failed polls, and asked again every five minutes. Once answered, they are never dropped, because they can select a scale. Put a new settings register there unless every supported unit is known to have it.
+The exception is `Profile.OptionalRegisters`: settings that carry no metric. Each range is tracked on its own (`optionalRange`), so a unit without a newer setting keeps the power step in `0x0036`. A range that was never answered is dropped after three failed polls that it caused: its request must work without the range and then fail again with it. A dropped range is tried again every five minutes. Once answered, a range is never dropped, because it can select a scale. Keep each range inside one request, and no two in the same one. Put a new settings register there unless every supported unit is known to have it.
 
 ### The three timing knobs are coupled
 

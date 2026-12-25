@@ -3,6 +3,7 @@ package exporter
 import (
 	"bytes"
 	"context"
+	"errors"
 	"log/slog"
 	"maps"
 	"strings"
@@ -27,7 +28,7 @@ func newSettingsFixture(t *testing.T) *settingsFixture {
 	t.Helper()
 	exporter, registry, clock, source := firmwareFixture(t)
 	for address, value := range map[int]uint16{
-		0x0036: 1, 0x00C8: 1, 0x00D5: 1, 0x00EB: 0, 0x00F4: 1, 0x00F7: 0, 0x00F8: 0x00FF, 0x011E: 0, 0x0146: 0x2600,
+		0x0036: 1, 0x00C8: 1, 0x00D5: 1, 0x00EB: 0, 0x00F4: 1, 0x00F7: 0, 0x00F8: 0x00FF, 0x011E: 0, 0x0097: 0, 0x009B: 0, 0x0146: 0x2600,
 	} {
 		source.snapshot[address] = value
 	}
@@ -287,11 +288,12 @@ func TestFailedSettingsReadLeavesThePollAlone(t *testing.T) {
 			t.Fatalf("deye_up = %v after a failed settings read, want 1", up)
 		}
 	}
-	if reads := fixture.source.settingsReads - before; reads != 6 {
-		t.Errorf("%d reads in 10 minutes of failures, want three per interval", reads)
+	// Two blocks and two rounds: three tries for each block at first, one in the next round.
+	if reads := fixture.source.settingsReads - before; reads != 8 {
+		t.Errorf("%d reads in 10 minutes of failures, want 8", reads)
 	}
 	if warnings := strings.Count(fixture.log.String(), "level=WARN"); warnings != 2 {
-		t.Errorf("%d warnings, want one per interval:\n%s", warnings, fixture.log)
+		t.Errorf("%d warnings, want one per block:\n%s", warnings, fixture.log)
 	}
 	if failed := labeledCounter(t, fixture.registry, "deye_exporter_polls_total", "error"); failed != 0 {
 		t.Errorf("%v failed polls, want none", failed)
@@ -331,5 +333,123 @@ func TestFirmwareTroubleDoesNotBlockTheSettings(t *testing.T) {
 	fixture.pollFor(time.Minute)
 	if got := fixture.register("0x0146"); got != 9728 {
 		t.Errorf("0x0146 = %v, want 9728 although the firmware is never read", got)
+	}
+}
+
+// An inverter that restarts answers with zeros now and then, with failed polls in between.
+func TestValuesOnBothSidesOfAnOutageAreNotAConfirmation(t *testing.T) {
+	fixture := watchFixture(t)
+	fixture.pollFor(time.Minute)
+	settings := fixture.settings()
+	usual := fixture.source.snapshot
+	zeros := maps.Clone(usual)
+	for _, setting := range deye.SinglePhase.Settings {
+		zeros[int(setting.Register)] = 0
+	}
+	for range 3 {
+		fixture.source.snapshot = zeros
+		fixture.poll()
+		fixture.source.snapshotErr = errors.New("restarting")
+		fixture.poll()
+		fixture.poll()
+		fixture.source.snapshotErr = nil
+	}
+	fixture.source.snapshot = usual
+	fixture.poll()
+	if got := fixture.settings(); !maps.Equal(got, settings) {
+		t.Errorf("settings = %v, want the unchanged %v", got, settings)
+	}
+	if strings.Contains(fixture.log.String(), "setting changed") {
+		t.Errorf("answers during a restart were logged as changes:\n%s", fixture.log)
+	}
+}
+
+func TestRegistersOnBothSidesOfAnOutageAreNotAConfirmation(t *testing.T) {
+	fixture := watchFixture(t)
+	fixture.pollFor(time.Minute)
+	usual := fixture.source.settings
+	zeros := make(map[int]uint16)
+	for address := range usual {
+		zeros[address] = 0
+	}
+	fixture.source.settings = zeros
+	for reads := fixture.source.settingsReads; fixture.source.settingsReads == reads; {
+		fixture.poll()
+	}
+	fixture.source.snapshotErr = errors.New("restarting")
+	fixture.poll()
+	fixture.source.snapshotErr = nil
+	for reads := fixture.source.settingsReads; fixture.source.settingsReads == reads; {
+		fixture.poll() // the first settings read after the outage gives zeros once more
+	}
+	fixture.source.settings = usual
+	fixture.pollFor(6 * time.Minute)
+	if got := fixture.register("0x00E6"); got != 60 {
+		t.Errorf("0x00E6 = %v, want 60", got)
+	}
+	if strings.Contains(fixture.log.String(), "register changed") {
+		t.Errorf("answers during a restart were logged as changes:\n%s", fixture.log)
+	}
+}
+
+// Models differ in how far their settings reach.
+func TestOneUnansweredBlockDoesNotStopTheOthers(t *testing.T) {
+	fixture := watchFixture(t)
+	fixture.source.missingBlock = 0x00C8
+	fixture.pollFor(time.Minute)
+	if got := fixture.register("0x0146"); got != 9728 {
+		t.Errorf("0x0146 = %v, want 9728 from the second block", got)
+	}
+	if read, _ := gatheredValue(t, fixture.registry, "deye_inverter_settings_last_read_timestamp_seconds"); read == 0 {
+		t.Error("no time of the last read although every block that answers was read")
+	}
+	before := fixture.source.missingReads
+	fixture.pollFor(time.Hour)
+	if reads := fixture.source.missingReads - before; reads > 12 {
+		t.Errorf("the block that never answers was read %d times in an hour, want once per interval", reads)
+	}
+	if warnings := strings.Count(fixture.log.String(), "level=WARN"); warnings != 1 {
+		t.Errorf("%d warnings about a block that never answers, want 1:\n%s", warnings, fixture.log)
+	}
+
+	fixture.source.missingBlock = 0
+	fixture.pollFor(6 * time.Minute)
+	if got := fixture.register("0x00E6"); got != 60 {
+		t.Errorf("0x00E6 = %v once the block answers, want 60", got)
+	}
+}
+
+func TestOmissionsAreLoggedWhenTheyStartAndEnd(t *testing.T) {
+	fixture := newSettingsFixture(t)
+	const reason = "the generator port feeds a load"
+	count := func(message string) int {
+		found := 0
+		for line := range strings.Lines(fixture.log.String()) {
+			if strings.Contains(line, message) && strings.Contains(line, reason) {
+				found++
+			}
+		}
+		return found
+	}
+	fixture.poll()
+	if count("leaving out metrics") != 0 {
+		t.Errorf("logged a rule that does not hold:\n%s", fixture.log)
+	}
+	if !strings.Contains(fixture.log.String(), "one live wire") {
+		t.Errorf("the rule that holds from the start was not logged:\n%s", fixture.log)
+	}
+	fixture.source.snapshot[0x00EB] = 1
+	for range 5 {
+		fixture.poll()
+	}
+	if started, ended := count("leaving out metrics"), count("publishing metrics again"); started != 1 || ended != 0 {
+		t.Errorf("%d starts and %d ends logged, want 1 and 0:\n%s", started, ended, fixture.log)
+	}
+	fixture.source.snapshot[0x00EB] = 0
+	for range 5 {
+		fixture.poll()
+	}
+	if started, ended := count("leaving out metrics"), count("publishing metrics again"); started != 1 || ended != 1 {
+		t.Errorf("%d starts and %d ends logged, want 1 and 1:\n%s", started, ended, fixture.log)
 	}
 }
