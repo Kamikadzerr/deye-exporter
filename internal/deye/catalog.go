@@ -166,6 +166,10 @@ var SinglePhase = Profile{
 		{0x00FA, 0x011E}, // to gridTypeRegister
 		{0x0138, 0x0143},
 	},
+	OptionalRegisters: [][2]int{
+		{0x0036, 0x003E}, // acPowerUnitRegister
+		{0x0118, 0x011E}, // gridTypeRegister
+	},
 }
 
 var singlePhaseMetrics = []Metric{

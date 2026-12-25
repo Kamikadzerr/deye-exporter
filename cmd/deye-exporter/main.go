@@ -125,7 +125,7 @@ func run(logger *slog.Logger) error {
 	} else {
 		metricsExporter.SetFirmware(firmware)
 	}
-	client := deye.NewSnapshotClientWithReader(reader, cfg.PollAttempts, profile)
+	client := deye.NewSnapshotClientWithReader(reader, cfg.PollAttempts, profile).WithLogger(logger)
 	defer client.Close()
 
 	logger.Info("resolved inverter profile",

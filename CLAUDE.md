@@ -142,6 +142,8 @@ Prefer a register that states the scale over a version. Single-phase units give 
 
 `readAll` discards the entire snapshot if any block errors *or* returns fewer registers than requested; `DecodeAll` fails the whole snapshot if any single metric's register is missing. There is no partial publish. A newly added metric whose register the device doesn't answer will silently kill every metric.
 
+The exception is `Profile.OptionalRegisters`: settings that carry no metric. An inverter that has never answered them is polled without them after three failed polls, and asked again every five minutes. Once answered, they are never dropped, because they can select a scale. Put a new settings register there unless every supported unit is known to have it.
+
 ### The three timing knobs are coupled
 
 `capacity = ceil(ValidationDelay / PollInterval)` — a gauge publishes nothing until its buffer is full, so metrics take roughly `ValidationDelay` to appear after start. Two independent expiries then apply: buffer state is dropped at `2 * ValidationDelay`, `lastUpdate` state at `MetricExpiration`. `Config.Validate` enforces `ValidationDelay >= PollInterval` and `MetricExpiration > 2 * ValidationDelay`; keep those invariants if you touch the timing code.

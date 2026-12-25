@@ -80,6 +80,9 @@ type Profile struct {
 	Metrics        []Metric
 	// RegisterBlocks are inclusive [start, end] ranges read to build one snapshot.
 	RegisterBlocks [][2]int
+	// OptionalRegisters are inclusive ranges inside RegisterBlocks that hold settings and no
+	// metric. An inverter that never answers them is polled without them.
+	OptionalRegisters [][2]int
 }
 
 // RatedPowerW reads the inverter's rating from this profile's rating registers. It

@@ -35,7 +35,8 @@ var SinglePhase12To16K = Profile{
 		rescaledMetrics(singlePhaseMetrics, singlePhase12To16KScales),
 		singlePhase12To16KOmitted,
 	),
-	RegisterBlocks: SinglePhase.RegisterBlocks,
+	RegisterBlocks:    SinglePhase.RegisterBlocks,
+	OptionalRegisters: SinglePhase.OptionalRegisters,
 }
 
 // singlePhase12To16KFirmwareScales covers battery current on a 16 kW SG01LP1, which went from
