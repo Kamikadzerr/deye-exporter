@@ -68,6 +68,10 @@ type Profile struct {
 	UnitScales map[uint16]map[uint16]float64
 	// Settings are the inverter settings published by name. They are part of the snapshot.
 	Settings []Setting
+	// SettingsArea are inclusive ranges read now and then to notice any change of the
+	// inverter's settings, known or not. LiveInSettings are the measurements among them.
+	SettingsArea   [][2]int
+	LiveInSettings [][2]int
 	// SparePVStrings are the solar inputs in the catalog above the number the inverter reports.
 	// WithPVStrings sets them.
 	SparePVStrings []string

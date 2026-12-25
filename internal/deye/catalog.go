@@ -171,6 +171,8 @@ var SinglePhase = Profile{
 	UnitScales:          singlePhaseUnitScales,
 	Omissions:           singlePhaseOmissions,
 	Settings:            singlePhaseSettings,
+	SettingsArea:        singlePhaseSettingsArea,
+	LiveInSettings:      singlePhaseLiveInSettings,
 	MaxRatedPowerW:      singlePhaseLargeRatingW,
 	Metrics:             singlePhaseMetrics,
 	RegisterBlocks: [][2]int{

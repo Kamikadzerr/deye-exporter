@@ -23,10 +23,16 @@ type IdentitySource interface {
 	Identity(context.Context) (map[int]uint16, error)
 }
 
+// SettingsSource reads one block of the area where the inverter keeps its settings.
+type SettingsSource interface {
+	Settings(ctx context.Context, block [2]int) (map[int]uint16, error)
+}
+
 // InverterSource is everything the poll loop reads.
 type InverterSource interface {
 	SnapshotSource
 	IdentitySource
+	SettingsSource
 }
 
 type Config struct {
@@ -58,6 +64,7 @@ type Exporter struct {
 	lastSuccess      time.Time
 	firmware         firmwareState
 	settings         settingsState
+	watch            watchState
 	spareInputs      map[string]bool // solar inputs not published until they produce power
 
 	up                   prometheus.Gauge
@@ -113,6 +120,7 @@ func newWithClock(registry *prometheus.Registry, cfg Config, now func() time.Tim
 	exporter.lastSuccessTimestamp.Set(0)
 	exporter.firmware = newFirmwareState(registry)
 	exporter.settings = newSettingsState(registry)
+	exporter.watch = newWatchState(registry, cfg.Profile)
 	if cfg.BatteryCapacityKWh > 0 {
 		batteryCapacity := prometheus.NewGauge(prometheus.GaugeOpts{
 			Name: "deye_battery_capacity_kwh",
@@ -192,13 +200,14 @@ func (e *Exporter) Poll(ctx context.Context, source InverterSource, logger *slog
 	registers, err := source.Snapshot(ctx)
 	elapsed := e.now().Sub(started)
 	if err == nil {
-		e.refreshFirmware(ctx, source, logger)
+		firmwareRead := e.refreshFirmware(ctx, source, logger)
 		var values map[string]float64
 		values, err = e.decode(registers)
 		if err == nil {
 			e.dropSpareInputs(values, logger)
 			e.recordSuccess(values, e.now())
 			e.recordSettings(registers, logger)
+			e.refreshSettings(ctx, source, firmwareRead, logger)
 		}
 	}
 	e.pollDuration.Observe(elapsed.Seconds())
@@ -267,6 +276,7 @@ func (e *Exporter) Publish() {
 	}
 	e.publishFirmware()
 	e.publishSettings()
+	e.publishWatched()
 }
 
 func (e *Exporter) Cleanup() {

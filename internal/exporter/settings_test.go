@@ -141,3 +141,195 @@ func TestAMissingSettingKeepsItsLastValue(t *testing.T) {
 		t.Errorf("settings = %v, want %v", got, want)
 	}
 }
+
+// watchFixture is a unit whose firmware is known, so that every poll is free to read settings.
+func watchFixture(t *testing.T) *settingsFixture {
+	t.Helper()
+	fixture := newSettingsFixture(t)
+	fixture.exporter.SetFirmware(map[string]uint16{"control_board": 0x6027, "comm_board": 0xC371})
+	fixture.source.settings = make(map[int]uint16)
+	for _, address := range deye.SinglePhase.WatchedRegisters() {
+		fixture.source.settings[address] = 60
+	}
+	fixture.source.settings[0x0146] = 9728
+	return fixture
+}
+
+func (f *settingsFixture) register(address string) float64 {
+	f.t.Helper()
+	value, ok := labelledValue(f.t, f.registry, "deye_inverter_setting_register", address)
+	if !ok {
+		return -1
+	}
+	return value
+}
+
+// pollFor polls until the given time has passed and returns how often the settings were read.
+func (f *settingsFixture) pollFor(duration time.Duration) int {
+	f.t.Helper()
+	before := f.source.settingsReads
+	for end := f.clock.current.Add(duration); f.clock.current.Before(end); {
+		f.poll()
+	}
+	return f.source.settingsReads - before
+}
+
+func TestSettingsAreaIsReadEveryFiveMinutes(t *testing.T) {
+	fixture := watchFixture(t)
+	for range 11 * 12 { // 11 minutes
+		before := fixture.source.settingsReads
+		fixture.poll()
+		if fixture.source.settingsReads > before+1 {
+			t.Fatal("one poll read more than one block")
+		}
+	}
+	// Two blocks, each read twice at the start and once per interval after that.
+	if reads := fixture.source.settingsReads; reads != 8 {
+		t.Errorf("%d reads in 11 minutes, want 8", reads)
+	}
+	if got := fixture.register("0x0146"); got != 9728 {
+		t.Errorf("0x0146 = %v, want 9728", got)
+	}
+	if count := len(fixture.labels("deye_inverter_setting_register", "register", "register")); count != 139 {
+		t.Errorf("%d registers published, want 139", count)
+	}
+	if strings.Contains(fixture.log.String(), "register changed") {
+		t.Errorf("the first values were logged as changes:\n%s", fixture.log)
+	}
+}
+
+func TestRegisterChangeNeedsASecondRead(t *testing.T) {
+	fixture := watchFixture(t)
+	fixture.pollFor(time.Minute)
+	fixture.source.settings[0x0146], fixture.source.settings[0x00E6] = 9729, 80
+	reads := fixture.source.settingsReads
+	for fixture.source.settingsReads == reads { // the first block, which holds 0x00E6
+		fixture.poll()
+	}
+	if got := fixture.register("0x00E6"); got != 60 {
+		t.Errorf("0x00E6 = %v after one read, want the confirmed 60", got)
+	}
+	fixture.poll()
+	if got := fixture.register("0x00E6"); got != 80 {
+		t.Errorf("0x00E6 = %v after the confirming read, want 80", got)
+	}
+	fixture.pollFor(6 * time.Minute)
+	if got := fixture.register("0x0146"); got != 9729 {
+		t.Errorf("0x0146 = %v, want 9729", got)
+	}
+	log := fixture.log.String()
+	for _, want := range []string{
+		"register=0x0146 setting=external_meter previous=9728 current=9729",
+		`register=0x00E6 setting="" previous=60 current=80`,
+	} {
+		if strings.Count(log, want) != 1 {
+			t.Errorf("want one log line with %q, got:\n%s", want, log)
+		}
+	}
+
+	fixture.source.oddRead = map[int]uint16{0x0146: 0}
+	fixture.pollFor(11 * time.Minute)
+	if len(fixture.source.oddRead) != 0 {
+		t.Fatal("the odd value was never read")
+	}
+	if got := fixture.register("0x0146"); got != 9729 || strings.Count(fixture.log.String(), "register changed") != 2 {
+		t.Errorf("0x0146 = %v after one odd read, want 9729 and no further change:\n%s", got, fixture.log)
+	}
+}
+
+func TestARestlessRegisterDoesNotCauseMoreReads(t *testing.T) {
+	fixture := watchFixture(t)
+	fixture.pollFor(time.Minute)
+	fixture.source.settings[0x00E6]++
+	before := fixture.source.settingsReads
+	for range 20 * 12 { // 20 minutes
+		reads := fixture.source.settingsReads
+		fixture.poll()
+		if fixture.source.settingsReads != reads {
+			fixture.source.settings[0x00E6]++
+		}
+	}
+	// Four intervals: its own block is read twice in each, the other block once.
+	if reads := fixture.source.settingsReads - before; reads != 12 {
+		t.Errorf("%d reads in 20 minutes, want 12", reads)
+	}
+	if got := fixture.register("0x00E6"); got != 60 {
+		t.Errorf("0x00E6 = %v, want the last confirmed 60", got)
+	}
+}
+
+// Slow loggers time out now and then. One lost read must not cost the whole interval.
+func TestAFailedSettingsReadIsTriedOnTheNextPoll(t *testing.T) {
+	fixture := watchFixture(t)
+	fixture.source.failReads = 2
+	fixture.pollFor(30 * time.Second)
+	if got := fixture.register("0x0146"); got != 9728 {
+		t.Errorf("0x0146 = %v after two failed reads and four good ones, want 9728", got)
+	}
+	if strings.Contains(fixture.log.String(), "WARN") {
+		t.Errorf("a read that worked on a later poll was reported:\n%s", fixture.log)
+	}
+}
+
+func TestFailedSettingsReadLeavesThePollAlone(t *testing.T) {
+	fixture := watchFixture(t)
+	fixture.pollFor(time.Minute)
+	seriesBefore, _ := fixture.registry.Gather()
+	readAt, _ := gatheredValue(t, fixture.registry, "deye_inverter_settings_last_read_timestamp_seconds")
+	if readAt < 1_800_000_000 {
+		t.Fatalf("last settings read = %v, want the time of the read", readAt)
+	}
+	fixture.source.settingsErr = context.DeadlineExceeded
+	before := fixture.source.settingsReads
+	for range 10 * 12 { // 10 minutes
+		fixture.poll()
+		if up, _ := gatheredValue(t, fixture.registry, "deye_up"); up != 1 {
+			t.Fatalf("deye_up = %v after a failed settings read, want 1", up)
+		}
+	}
+	if reads := fixture.source.settingsReads - before; reads != 6 {
+		t.Errorf("%d reads in 10 minutes of failures, want three per interval", reads)
+	}
+	if warnings := strings.Count(fixture.log.String(), "level=WARN"); warnings != 2 {
+		t.Errorf("%d warnings, want one per interval:\n%s", warnings, fixture.log)
+	}
+	if failed := labeledCounter(t, fixture.registry, "deye_exporter_polls_total", "error"); failed != 0 {
+		t.Errorf("%v failed polls, want none", failed)
+	}
+	seriesAfter, _ := fixture.registry.Gather()
+	if len(seriesAfter) != len(seriesBefore) {
+		t.Errorf("%d metrics after the failures, %d before", len(seriesAfter), len(seriesBefore))
+	}
+	if got := fixture.register("0x0146"); got != 9728 {
+		t.Errorf("0x0146 = %v, want the last known 9728", got)
+	}
+	if later, _ := gatheredValue(t, fixture.registry, "deye_inverter_settings_last_read_timestamp_seconds"); later != readAt {
+		t.Errorf("the time of the last read moved from %v to %v without a read", readAt, later)
+	}
+}
+
+func TestSettingsAndFirmwareAreNotReadInTheSamePoll(t *testing.T) {
+	fixture := newSettingsFixture(t) // firmware unknown: the first poll reads it
+	fixture.source.settings = map[int]uint16{0x0146: 9728}
+	for range 200 {
+		identity, settings := fixture.source.identityReads, fixture.source.settingsReads
+		fixture.poll()
+		if fixture.source.identityReads != identity && fixture.source.settingsReads != settings {
+			t.Fatal("one poll read both")
+		}
+	}
+	if fixture.source.identityReads < 3 || fixture.source.settingsReads < 4 {
+		t.Errorf("%d firmware and %d settings reads in 1000 seconds, want both to go on", fixture.source.identityReads, fixture.source.settingsReads)
+	}
+}
+
+// An inverter that reports no valid firmware is asked for it on every poll.
+func TestFirmwareTroubleDoesNotBlockTheSettings(t *testing.T) {
+	fixture := newSettingsFixture(t)
+	fixture.source.settings = map[int]uint16{0x0146: 9728}
+	fixture.source.identityErr = context.DeadlineExceeded
+	fixture.pollFor(time.Minute)
+	if got := fixture.register("0x0146"); got != 9728 {
+		t.Errorf("0x0146 = %v, want 9728 although the firmware is never read", got)
+	}
+}

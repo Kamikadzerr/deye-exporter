@@ -186,6 +186,18 @@ ends one series and starts another, and is logged. A value counts after two poll
 on it, because an inverter that restarts can answer with garbage. A value without a name is shown
 as its number.
 
+`deye_inverter_setting_register{register}` is the raw value of every register in the inverter's
+settings area (139 on single-phase, 373 on three-phase), so that a change of a setting without a
+name is recorded too. The area is read at startup and every five minutes, one block per poll, and a
+change counts after a second read confirms it. `deye_inverter_settings_last_read_timestamp_seconds` shows how fresh the
+values are. To find what changed:
+
+```promql
+changes(deye_inverter_setting_register[1d]) > 0
+```
+
+All settings of the inverter are visible to anyone who can open `/metrics`.
+
 ### What is left out, and why
 
 The exporter reads the inverter's settings with every snapshot and leaves out what the inverter

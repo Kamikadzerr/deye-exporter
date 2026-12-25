@@ -37,6 +37,8 @@ Four packages, one direction of dependency: `cmd/deye-exporter` → `internal/{c
 - `internal/deye/client.go` — `RegisterReader` (the transport seam) and `SnapshotClient`, which reads the profile's blocks in ≤100-register chunks through it. `NewReader` is the Solarman V5 transport over `github.com/snowirbis/solarman`.
 - `internal/deye/modbus_tcp.go` — `ModbusTCPReader`, the stdlib-only Modbus TCP transport, plus the `Transport*` names and `DefaultPort`. `main` picks the reader from `-transport`; nothing above the reader knows which one is in use.
 - `internal/deye/rules.go` — `Condition` and `Omission`: what the inverter says does not apply to it. Add a rule here instead of a special case in the decoder.
+- `internal/deye/settings.go` — the settings published by name, and the settings area that is watched for any change.
+- `internal/deye/pv_strings.go` — `DEYE_PV_STRINGS`, the user's word on which solar inputs exist.
 - `internal/deye/decoder.go` — pure register-map → `map[string]float64`.
 - `internal/deye/discovery.go` — scrapes `cover_mid` out of `http://<host>/status.html` when no logger serial is configured.
 - `internal/exporter/` — buffering, aggregation, Prometheus registration, HTTP handlers.
@@ -128,6 +130,8 @@ A Modbus TCP response does not repeat the start register it answers, so a late r
 `RunPoller` polls on a ticker and only appends into an in-memory ring buffer. Gauge values are computed and set in `Publish()`, which runs **on each `/metrics` scrape** (`internal/exporter/http.go:19`). Changing a gauge's value from anywhere else breaks that contract.
 
 Firmware versions follow the same split: `refreshFirmware` rereads the identity block every five minutes, between a successful snapshot and its decoding, on the poll loop's own goroutine, because `ModbusTCPReader` has no lock and is not safe for concurrent use. It must stay outside the snapshot: a failed firmware read may not fail a poll, change `deye_up`, or drop the last known version. A block whose device type does not fit the profile is rejected, since an inverter restarting after an update can answer with garbage.
+
+The settings area (`refreshSettings`, `internal/exporter/watch.go`) works the same way: a round every five minutes, on the poll goroutine, after the poll is recorded. It reads one block per poll and tries a failed one again on the next: reading the whole area at once failed on every try against slow loggers. It must stay outside the snapshot, and it waits one poll when the firmware was read in this one. Named settings (`recordSettings`) come from the snapshot itself. Both count a change only when two readings agree. Setting names, their values and the register label are stored history: add to them, never rename them.
 
 ### Scales can follow the firmware
 

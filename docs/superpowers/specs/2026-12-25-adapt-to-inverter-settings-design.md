@@ -117,8 +117,9 @@ the sample value and not a label, so a register that changes often costs nothing
 | Three-phase HV | `0x003C`-`0x01C1` | `0x003E`-`0x0040`, the clock; `0x00D2`-`0x00DF`, live battery values | 373 |
 
 - The area is read at startup and every five minutes, outside the snapshot, on the poll loop's own
-  goroutine. A failed read never fails a poll or changes `deye_up`. It keeps the last known values
-  and is tried again at the next interval.
+  goroutine, one block of up to 100 registers per poll. A failed read never fails a poll or changes
+  `deye_up`. It keeps the last known values and is tried again on the next poll, and after three
+  failures in a row at the next interval.
 - Here too, a changed value counts only after a second read, on the next successful poll, gives the
   same value.
 - The list of live registers left out for three-phase is a first version, based on two readings. This
