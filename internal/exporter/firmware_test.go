@@ -22,6 +22,16 @@ type inverterFake struct {
 	identity      map[int]uint16
 	identityErr   error
 	identityReads int
+	settings      map[int]uint16
+	settingsErr   error
+	settingsReads int
+	// oddRead replaces registers once, in the next read of the block that holds them.
+	oddRead map[int]uint16
+	// failReads makes that many settings reads fail.
+	failReads int
+	// missingBlock is the start of a settings block this inverter does not answer.
+	missingBlock int
+	missingReads int
 }
 
 func (f *inverterFake) Snapshot(context.Context) (map[int]uint16, error) {
@@ -31,6 +41,32 @@ func (f *inverterFake) Snapshot(context.Context) (map[int]uint16, error) {
 func (f *inverterFake) Identity(context.Context) (map[int]uint16, error) {
 	f.identityReads++
 	return f.identity, f.identityErr
+}
+
+func (f *inverterFake) Settings(_ context.Context, block [2]int) (map[int]uint16, error) {
+	f.settingsReads++
+	if f.failReads > 0 {
+		f.failReads--
+		return nil, errors.New("timeout")
+	}
+	if block[0] == f.missingBlock {
+		f.missingReads++
+		return nil, errors.New("illegal data address")
+	}
+	if f.settingsErr != nil {
+		return nil, f.settingsErr
+	}
+	registers := make(map[int]uint16)
+	for address := block[0]; address <= block[1]; address++ {
+		if value, ok := f.settings[address]; ok {
+			registers[address] = value
+		}
+		if value, ok := f.oddRead[address]; ok {
+			registers[address] = value
+			delete(f.oddRead, address)
+		}
+	}
+	return registers, nil
 }
 
 func firmwareFixture(t *testing.T) (*Exporter, *prometheus.Registry, *fakeClock, *inverterFake) {

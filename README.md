@@ -124,12 +124,12 @@ Select a matching -profile
 ### Labels
 
 Quantities measured per AC phase or per PV string are one metric with a label, not several
-metric names. A single panel therefore renders two series on a split-phase inverter and
-three on a three-phase one, with no profile-specific queries:
+metric names. A single panel therefore renders one series on a single-phase installation, two
+on a split-phase one and three on a three-phase one, with no profile-specific queries:
 
 ```promql
 deye_grid_voltage{site="site-b"}     # phase="l1", "l2", "l3"
-deye_grid_voltage{site="main"}       # phase="l1", "l2"
+deye_grid_voltage{site="main"}       # phase="l1", and "l2" if split-phase
 deye_pv_power{site="site-b"}         # string="1".."4"
 ```
 
@@ -177,6 +177,55 @@ To detect updates, use this metric and not the `firmware_control` and `firmware_
 The exporter does not set the `site` label. Attach it per scrape target in your Prometheus or
 VictoriaMetrics scrape config.
 
+### Settings
+
+`deye_inverter_setting_info{setting, value}` is a constant-1 series for each setting the exporter
+knows by name: `grid_type`, `power_step`, `battery_type`, `battery_control`, `generator_port`,
+`work_mode`, `solar_sell`, `time_of_use` and `external_meter`, where the model has them. A change
+ends one series and starts another, and is logged. A value counts after two polls in a row agree
+on it, because an inverter that restarts can answer with garbage. A value without a name is shown
+as its number.
+
+`deye_inverter_setting_register{register}` is the raw value of every register in the inverter's
+settings area (139 on single-phase, 373 on three-phase), so that a change of a setting without a
+name is recorded too. The area is read at startup and every five minutes, one block of up to 100
+registers per poll, and a change counts after a second read confirms it. A block that your model
+does not answer is reported once in the log and has no series; the others are recorded.
+`deye_inverter_settings_last_read_timestamp_seconds` shows how fresh the values are. To find what
+changed:
+
+```promql
+changes(deye_inverter_setting_register[1d]) > 0
+```
+
+All settings of the inverter are visible to anyone who can open `/metrics`.
+
+### What is left out, and why
+
+The exporter reads the inverter's settings with every snapshot and leaves out what the inverter
+says does not apply. A value that reads zero is never the reason. If a setting cannot be read, or
+has an unknown value, the metric stays. The log says when a rule starts or stops leaving metrics
+out, and why.
+
+| Setting | Value | Effect |
+| --- | --- | --- |
+| Grid Type (single-phase) | one live wire, and no voltage on L2 | no `l2` series |
+| Generator port | smart load | `deye_smart_load_power` instead of `deye_micro_inverter_power` |
+| Battery control | by voltage | no `deye_battery_shutdown_soc`, `deye_battery_restart_soc` or `deye_battery_low_soc` |
+| Battery control | no battery | no `deye_battery_*`, `deye_bms_*` or battery energy metrics from the inverter |
+| Number of solar inputs (three-phase) | fewer than the catalog has | no `deye_pv_*` series for the others, until one produces power |
+| Ex_MeterCT (single-phase) | on, with warning W04 | no `deye_external_ct_power`: the meter it is read from does not answer |
+
+Some models or firmware versions do not answer all of these settings. The exporter notices this in
+the first polls: three polls fail for each missing group of settings, a warning names the
+registers, and polling goes on without them. They are tried again every five minutes.
+
+No setting says that no panels are connected, so say it with `DEYE_PV_STRINGS`. With `none`, the
+`deye_pv_*` series, `deye_daily_production` and `deye_total_production` are not published.
+
+`deye_grid_connected` is the state of the inverter's grid relay. It is also 0 while the grid is
+present but the inverter has not connected to it.
+
 ### Running more than one inverter
 
 Run one exporter per inverter and scrape them as separate targets. Each container listens on
@@ -206,6 +255,7 @@ Every command-line flag has a matching `DEYE_*` environment variable. Flags take
 | `-inverter-port` | `DEYE_INVERTER_PORT` | `8899` / `502` | Inverter TCP port; defaults to 8899 for `solarman` and 502 for `modbus-tcp` |
 | `-logger-serial` | `DEYE_LOGGER_SERIAL` | empty | Logger serial (`solarman` only); empty enables HTTP discovery |
 | `-battery-capacity-kwh` | `DEYE_BATTERY_CAPACITY_KWH` | `0` | Usable battery capacity in kWh for ETA calculations; zero omits the metric |
+| `-pv-strings` | `DEYE_PV_STRINGS` | `auto` | Solar inputs with panels: `none`, a list such as `1,2`, or `auto` for every input the inverter has |
 | `-http-user` | `DEYE_HTTP_USER` | `admin` | Status-page username for serial discovery (`solarman` only) |
 | `-http-password` | `DEYE_HTTP_PASSWORD` | `admin` | Status-page password for serial discovery (`solarman` only) |
 | `-web-listen-address` | `DEYE_WEB_LISTEN_ADDRESS` | `:9105` | Exporter HTTP listen address |

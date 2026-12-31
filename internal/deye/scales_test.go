@@ -6,7 +6,7 @@ import (
 )
 
 // decoded reads the series that starts at address through a profile, with every register the
-// test does not name at 0.
+// test does not name at 0. The unit is split-phase, so that it has every series.
 func decoded(t *testing.T, profile Profile, address int, registers map[int]uint16) float64 {
 	t.Helper()
 	snapshot := make(map[int]uint16)
@@ -15,13 +15,18 @@ func decoded(t *testing.T, profile Profile, address int, registers map[int]uint1
 			snapshot[address] = registers[address]
 		}
 	}
+	snapshot[gridTypeRegister] = 1
 	values, err := DecodeAll(profile, snapshot)
 	if err != nil {
 		t.Fatal(err)
 	}
 	for _, metric := range profile.Metrics {
 		if int(metric.Registers[0]) == address {
-			return values[metric.SeriesKey()]
+			value, ok := values[metric.SeriesKey()]
+			if !ok {
+				t.Fatalf("%s did not publish %s", profile.Name, metric.SeriesKey())
+			}
+			return value
 		}
 	}
 	t.Fatalf("%s has no metric at 0x%04X", profile.Name, address)

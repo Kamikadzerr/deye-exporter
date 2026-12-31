@@ -16,6 +16,7 @@ import (
 const (
 	defaultProfile        = deye.AutoProfile
 	defaultTransport      = deye.TransportSolarman
+	defaultPVStrings      = "auto"
 	defaultListenAddress  = ":9105"
 	defaultPollInterval   = 5 * time.Second
 	defaultRequestTimeout = 8 * time.Second
@@ -31,6 +32,7 @@ type Config struct {
 	InverterPort       int
 	LoggerSerial       uint
 	BatteryCapacityKWh float64
+	PVStrings          string
 	HTTPUser           string
 	HTTPPassword       string
 	ListenAddress      string
@@ -93,6 +95,7 @@ func Parse(args []string) (Config, error) {
 			deye.DefaultPort(deye.TransportSolarman), deye.TransportSolarman, deye.DefaultPort(deye.TransportModbusTCP), deye.TransportModbusTCP))
 	fs.UintVar(&cfg.LoggerSerial, "logger-serial", serialDefault, "logger serial for the solarman transport; discover from status page when zero (env DEYE_LOGGER_SERIAL)")
 	fs.Float64Var(&cfg.BatteryCapacityKWh, "battery-capacity-kwh", capacityDefault, "usable battery capacity for dashboard runtime estimates; zero disables the metric (env DEYE_BATTERY_CAPACITY_KWH)")
+	fs.StringVar(&cfg.PVStrings, "pv-strings", envString("DEYE_PV_STRINGS", defaultPVStrings), "solar inputs with panels: auto, none, or a list such as 1,2 (env DEYE_PV_STRINGS)")
 	fs.StringVar(&cfg.HTTPUser, "http-user", envString("DEYE_HTTP_USER", "admin"), "status-page username used for serial discovery (env DEYE_HTTP_USER)")
 	fs.StringVar(&cfg.HTTPPassword, "http-password", envString("DEYE_HTTP_PASSWORD", "admin"), "status-page password used for serial discovery (env DEYE_HTTP_PASSWORD)")
 	fs.StringVar(&cfg.ListenAddress, "web-listen-address", envString("DEYE_WEB_LISTEN_ADDRESS", defaultListenAddress), "HTTP listen address (env DEYE_WEB_LISTEN_ADDRESS)")
@@ -136,6 +139,9 @@ func (c Config) Validate() error {
 	}
 	if c.BatteryCapacityKWh < 0 || math.IsNaN(c.BatteryCapacityKWh) || math.IsInf(c.BatteryCapacityKWh, 0) {
 		return fmt.Errorf("battery capacity must be a finite non-negative number, got %v", c.BatteryCapacityKWh)
+	}
+	if _, err := deye.ParsePVStrings(c.PVStrings); err != nil {
+		return err
 	}
 	if c.ListenAddress == "" {
 		return errors.New("web listen address must not be empty")
