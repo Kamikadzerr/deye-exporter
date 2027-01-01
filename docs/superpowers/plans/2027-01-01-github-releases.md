@@ -61,7 +61,7 @@ Checked on 2027-01-01:
 - Every script starts with `#!/usr/bin/env bash` and `set -euo pipefail`, and is executable (`100755` in `git ls-files -s`). It fails through a `fail` function that prints to stderr and exits 1.
 - A test that expects a failure is written `if command; then fail "..."; fi`. A bare `! command` does not stop a script under `set -e`.
 - The scripts never replace or delete a release or an asset: no `--clobber`, no `gh release delete`. The only edit of a published release is the one line of decision 11.
-- A failed `gh` call must fail the script. It must never look like "no release". There is one exception: if `gh release view` fails and its error output holds `release not found`, the release does not exist. `gh` 2.108 prints exactly that text for a missing release, and another text for every other failure (checked on 2027-01-01).
+- A failed `gh` call must fail the script. It must never look like "no release". There is one exception: if `gh release view` fails and its error output holds `release not found`, the release does not exist. `gh` 2.108 prints exactly that text for a missing release (checked on 2027-01-01). The final review found one case where the text is wrong: `gh` looks for a published release and for a draft at once, and it prints `release not found` when one lookup answers "not found" and the other fails. With a draft and a failed draft lookup, the script then publishes a second release and leaves the draft. Part B closes this before `gh release create` (see its start).
 - Every failure message starts with the name of its check, and a test names the message that it expects. A failure for another reason does not pass the test.
 - Build flags are the Dockerfile's (`Dockerfile:17-22`) plus `-buildvcs=false`: `CGO_ENABLED=0`, `-trimpath`, `-ldflags="-s -w -X main.version=... -X main.commit=... -X main.buildDate=..."`.
 - Run the scripts locally through Docker. The host's Go is 1.27.5 and its `tar` is not GNU tar:
@@ -149,6 +149,7 @@ Tag cases:
 Build cases:
 - `build_and_verify`: build into `$work/first`, then verify. Both succeed.
 - `rebuild_is_identical`: build into `$work/second`. `cmp` finds no difference between the two `sha256sums.txt`.
+- `build_date_is_stamped`: the binary in each archive of `$work/first` holds the build date of the test build. `verify-release.sh` does not get the date, so this case is the only check of the symbol `main.buildDate`.
 - `refuses_other_go`: put a fake `go` first on `PATH` that answers `env GOVERSION` with `go1.0.0`. The build fails [`Go version`] and writes no file.
 - `refuses_used_directory`: build into `$work/first` again. It fails [`not empty`].
 
@@ -160,6 +161,10 @@ Known defects. Each starts from a fresh copy of `$work/first` and must make veri
 - `missing_licence`: the `linux_arm64` archive holds only the binary [`archive contents`].
 - `missing_target`: delete the `linux_armv7` archive and its line in `sha256sums.txt` [`file list`].
 - `extra_file`: add `notes.txt` [`file list`].
+- `unlisted_archive`: delete only the `linux_armv7` line in `sha256sums.txt`, and keep the archive [`checksum: sha256sums.txt does not list`].
+- `changed_licence`: the `linux_arm64` archive holds a `LICENSE` with one more byte [`archive contents: the LICENSE`].
+
+Each of these cases expects the name of the check with its colon, such as `checksum:`. The bare name also matches a message of another check that only mentions the word.
 
 - [ ] **Step 2: Run the tests to see them fail**
 
@@ -391,10 +396,15 @@ In the `test` job, replace the checkout step and add one step after it:
         with:
           go-version: ${{ steps.go.outputs.version }}
 
-      - name: Check the release scripts
-        run: |
-          shellcheck scripts/*.sh
-          scripts/release_test.sh
+      # A tag names a commit of main, which was linted on its way there. The runner's
+      # shellcheck changes with its image, and a new warning must not stop a release
+      # after the image is pushed.
+      - name: Lint the release scripts
+        if: github.ref_type != 'tag'
+        run: shellcheck scripts/*.sh
+
+      - name: Test the release scripts
+        run: scripts/release_test.sh
 
       - name: Build and verify
         run: |
@@ -450,10 +460,12 @@ Run: `git diff main -- .github/workflows/ci.yml`. Expected: inside the `image` j
 
 The section says, in this order:
 - An exporter release is a tag `X.Y.Z`, with no `v` before the version. Its page on GitHub holds `deye-exporter_<tag>_linux_amd64.tar.gz`, `_linux_arm64.tar.gz`, `_linux_armv7.tar.gz` and `sha256sums.txt`. The image has the same tag.
-- How to download one archive and `sha256sums.txt`, check it with `sha256sum -c --ignore-missing sha256sums.txt`, and unpack it.
+- How to download one archive and `sha256sums.txt` with `curl -fLO`, check it with `sha256sum -c --ignore-missing sha256sums.txt`, and unpack it. Without `-f`, `curl` saves an error page under the archive's name.
 - `deye_exporter_build_info` carries the tag. Its `build_date` is the commit time, so a build can be repeated.
-- How the notes are made, and what the labels `metrics-contract` and `dashboards` do.
-- Cutting a release, as numbered steps: merge to `main`, tag a commit on `main`, push the tag. CI then tests, pushes the image and publishes the release. A tag with a hyphen is a pre-release.
+- How the notes are made, and what the labels `metrics-contract` and `dashboards` do. The first release has no earlier stable release, so GitHub chooses where its notes start.
+- Cutting a release, as numbered steps: merge to `main`, tag a commit on `main`, push the tag. CI then tests, pushes the image and publishes the release. The tag check is part of the tagged commit. So the tag step says: tag only a commit that holds this workflow, because an older commit runs the workflow that it holds.
+- A tag with a hyphen is a pre-release. It also pushes the image tag of its name. It moves neither the image tag `latest` nor the release that GitHub marks "Latest".
+- A cancelled run can leave a draft release. A rerun then uploads the missing files and fails until the owner publishes the draft on GitHub.
 
 Also change `## Published images`: its first sentence names the archives that CI builds on every pull request, and its table and text write the tag as `X.Y.Z`, not `vX.Y.Z`.
 
@@ -465,9 +477,11 @@ Say four jobs, not two, and write the tag as `X.Y.Z` where the section says `v*`
 - A job that publishes has `contents: write` and builds nothing.
 - The scripts never replace or delete a release or an asset.
 - A version tag has no letter before it: `0.2.0`, not `v0.2.0`. The image tag and `deye_exporter_build_info` carry the same text.
-- A tag must be a version on `main`. Otherwise `test` fails, before the image push.
+- A tag must be a version on `main`. Otherwise `test` fails, before the image push. This holds only for a commit that has this workflow: a commit older than the merge runs the old one, where a `v` tag pushes the image and moves `latest`, and a tag without a letter starts no run.
 - The binaries follow `ARG GO_VERSION` in the Dockerfile. Change it there, and both the image and the binaries move.
-- The stamp is checked by searching the binary, because the linker ignores a misspelled `-X` symbol.
+- The stamp is checked by searching the binary, because the linker ignores a misspelled `-X` symbol. `verify-release.sh` searches for the version and the commit, and `scripts/release_test.sh` for the build date.
+- `binaries` runs `scripts/release_test.sh` on the runner. `ubuntu-latest` is Ubuntu 26.04 today, and the base image of that release has uutils coreutils, not GNU coreutils. The Docker image for local runs is Debian with GNU coreutils. A script can pass in one and fail in the other, so the run on a pull request is the real check.
+- `binaries` lints the scripts on a branch and a pull request, not on a tag.
 - A new target is one line in `scripts/release-targets.txt` and one name in the README.
 - Only `main` moves the image tag `latest`. The metadata step has `flavor: latest=false`, because the action otherwise adds `latest` for every pushed tag. `scripts/release_test.sh` fails without that line.
 
@@ -496,6 +510,8 @@ This call creates nothing. Expected: pull requests #1 to #4 under "Other changes
 
 If the owner agrees, create `metrics-contract` and `dashboards` with `gh label create`, and choose which merged pull requests get `metrics-contract`. #2 and #4 changed scales, and #3 added series.
 
+Also decide a tag ruleset for `[0-9]*` and `v*`: restrict who creates such a tag, and forbid its update and deletion. The scripts cannot stop two things that it stops. One is a tag on a commit older than this merge, which runs the old workflow. The other is a tag that is moved after its release.
+
 - [ ] **Step 4: Merge**
 
 A merge moves the `latest` image, as every merge does.
@@ -512,6 +528,7 @@ Before the push, note the digest of `latest`: `docker buildx imagetools inspect 
 Run: `git fetch origin && git tag 0.2.0-rc.1 origin/main && git push origin 0.2.0-rc.1`
 Expected:
 - The same `imagetools inspect` command shows the digest it showed before the push. A tag does not move `latest`.
+- The digest of `sha-<short commit>` changes, because the tag run pushes that image tag again with the version in its stamp. The old workflow did the same, so this is not a fault.
 - `gh release view 0.2.0-rc.1 --json isPrerelease,isDraft,assets` shows a pre-release that is not a draft, with four assets.
 - `gh release list` does not mark it "Latest".
 - A downloaded archive passes `sha256sum -c --ignore-missing sha256sums.txt` and holds the binary and `LICENSE`.
@@ -522,6 +539,8 @@ Expected: the job succeeds, its log names four skipped assets, and the release i
 
 - [ ] **Step 7: Publish the first release**
 
+Before the push, repeat the call of Step 2 with `-f target_commitish=main`. The pre-release exists now. With no stable release the script passes no start tag, so GitHub chooses the range, and it is not known whether GitHub starts at the pre-release. If the text lists no pull request, publish the release, and then copy the list from the notes of the pre-release into it on the website.
+
 The owner chooses the number. `0.2.0` is the proposal. Push the tag.
 Expected: a release marked "Latest", with four assets and the grouped notes, and the same tag on Docker Hub.
 
@@ -530,6 +549,12 @@ Expected: a release marked "Latest", with four assets and the grouped notes, and
 ## Part B: dashboards releases
 
 Start Part B only when Tasks 1 to 5 of `2026-12-25-publish-dashboards.md` are merged. Part B needs `dashboards/*.json`, `dashboards/README.md` and `TestQueriesUseMetricsTheExporterHas` from that plan. In that plan's Task 4, skip the `LICENSE` file, because Task 1 here adds it.
+
+The final review of Part A (2027-01-01) left four things for Part B. Do the first three before Task 6:
+- `scripts/latest-release.sh` skips a tag on every failure of `check-release-tag.sh`. Skip only on exit status 1, and fail on any other. In Part B an empty answer means "no dashboards release yet", so a hidden failure would skip the check and the bump in silence.
+- `release not found` can hide a draft (see Global Constraints). Before `gh release create`, in both publish scripts, fail if a release list that includes drafts holds the tag.
+- Both publish scripts skip an existing asset by its name only. Compare the `digest` that `gh release view --json assets` gives with the local file, and fail without replacing the asset when they differ.
+- `ubuntu-latest` is Ubuntu 26.04 today, and the base image of that release has uutils coreutils, not GNU coreutils. `bump-tested-exporter.sh` edits text byte for byte, so run the suite with those tools as well as in the `golang` image.
 
 ### Task 5: Check dashboards against an exporter tree
 
