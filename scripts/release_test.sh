@@ -153,3 +153,151 @@ expect_rejected missing_target "file list"
 copy_release extra_file
 echo "notes" >"$release/notes.txt"
 expect_rejected extra_file "file list"
+
+# The fake gh. It ignores --jq and prints what the real command prints after --jq.
+
+mkdir "$work/fake_gh"
+cat >"$work/fake_gh/gh" <<'FAKE'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$GH_CALLS"
+case "$1 $2" in
+  "release view")
+    [ "${FAKE_RELEASE_EXISTS:-no}" = yes ] || exit 1
+    case " $* " in *" isDraft "*) printf '%s' "${FAKE_DRAFT:-false}" ;; *) printf '%s' "${FAKE_VIEW:-}" ;; esac ;;
+  "release list") [ "${FAKE_LIST_FAILS:-no}" = no ] || exit 1; printf '%s' "${FAKE_RELEASES:-}" ;;
+  "release create" | "release edit") case " $* " in *" --notes-file - "*) cat > "$GH_NOTES" ;; esac ;;
+esac
+FAKE
+chmod 0755 "$work/fake_gh/gh"
+PATH=$work/fake_gh:$PATH
+export GH_CALLS=$work/gh_calls GH_NOTES=$work/gh_notes
+
+reset_calls() {
+  : >"$GH_CALLS"
+}
+
+# expect_calls NAME LINE... compares the whole list of recorded gh calls.
+expect_calls() {
+  local name=$1 expected=
+  shift
+  if [ $# -gt 0 ]; then expected=$(printf '%s\n' "$@"); fi
+  [ -f "$GH_CALLS" ] || fail "$name: no list of gh calls"
+  [ "$(cat "$GH_CALLS")" = "$expected" ] ||
+    fail "$name: expected the gh calls"$'\n'"$expected"$'\n'"but found"$'\n'"$(cat "$GH_CALLS")"
+}
+
+# Latest release.
+
+list_call='release list --exclude-drafts --exclude-pre-releases --limit 100 --json tagName --jq .[].tagName'
+releases=$'dashboards-1.0.0\n0.9.1\n0.10.0\n0.2.0'
+
+# expect_latest NAME OUTPUT ARGUMENT... compares the output byte for byte.
+expect_latest() {
+  local name=$1 expected=$2
+  shift 2
+  reset_calls
+  "$scripts/latest-release.sh" "$@" >"$work/latest" 2>/dev/null || fail "$name: expected success"
+  printf '%s' "$expected" | cmp -s - "$work/latest" ||
+    fail "$name: expected '$expected', got '$(cat "$work/latest")'"
+  expect_calls "$name" "$list_call"
+  echo "ok $name"
+}
+
+FAKE_RELEASES=$releases expect_latest latest_exporter $'0.10.0\n' exporter
+FAKE_RELEASES=$releases expect_latest latest_dashboards $'dashboards-1.0.0\n' dashboards
+FAKE_RELEASES=$releases expect_latest latest_excluded $'0.9.1\n' exporter 0.10.0
+FAKE_RELEASES='' expect_latest latest_none '' exporter
+
+reset_calls
+FAKE_LIST_FAILS=yes expect_failure latest_gh_fails "release list:" "$scripts/latest-release.sh" exporter
+expect_calls latest_gh_fails "$list_call"
+
+# Publishing an exporter release.
+
+# make_release NAME TAG writes three small archives for TAG and their checksums.
+make_release() {
+  local tag=$2 target
+  release=$work/$1
+  mkdir "$release"
+  for target in linux_amd64 linux_arm64 linux_armv7; do
+    echo "made-up archive for $target" >"$release/deye-exporter_${tag}_$target.tar.gz"
+  done
+  write_checksums
+  files=(
+    "$release/deye-exporter_${tag}_linux_amd64.tar.gz"
+    "$release/deye-exporter_${tag}_linux_arm64.tar.gz"
+    "$release/deye-exporter_${tag}_linux_armv7.tar.gz"
+    "$release/sha256sums.txt"
+  )
+  reset_calls
+}
+
+publish() {
+  "$scripts/publish-release.sh" "$@"
+}
+
+view_call() {
+  echo "release view $1 --json assets --jq .assets[].name"
+}
+
+draft_call() {
+  echo "release view $1 --json isDraft --jq .isDraft"
+}
+
+create_call() {
+  echo "release create $1 --verify-tag --title $1 --generate-notes"
+}
+
+make_release publish_first 0.0.1
+expect_success first_release publish 0.0.1 "$release"
+expect_calls first_release "$(view_call 0.0.1)" "$list_call" "$(create_call 0.0.1) ${files[*]}"
+
+earlier_releases=$'dashboards-9.0.0\n0.0.1'
+
+make_release publish_later 0.0.2
+FAKE_RELEASES=$earlier_releases expect_success later_release publish 0.0.2 "$release"
+expect_calls later_release "$(view_call 0.0.2)" "$list_call" \
+  "$(create_call 0.0.2) --notes-start-tag 0.0.1 ${files[*]}"
+
+make_release publish_candidate 0.0.2-rc.1
+FAKE_RELEASES=$earlier_releases expect_success pre_release publish 0.0.2-rc.1 "$release"
+expect_calls pre_release "$(view_call 0.0.2-rc.1)" "$list_call" \
+  "$(create_call 0.0.2-rc.1) --notes-start-tag 0.0.1 --prerelease --latest=false ${files[*]}"
+
+make_release publish_rest 0.0.1
+present_assets=$'sha256sums.txt\ndeye-exporter_0.0.1_linux_amd64.tar.gz'
+output=$(FAKE_RELEASE_EXISTS=yes FAKE_VIEW=$present_assets publish 0.0.1 "$release" 2>&1) ||
+  fail "existing_release: expected success: $output"
+[ "$output" = $'skipped: sha256sums.txt\nskipped: deye-exporter_0.0.1_linux_amd64.tar.gz' ] ||
+  fail "existing_release: unexpected output: $output"
+expect_calls existing_release "$(view_call 0.0.1)" \
+  "release upload 0.0.1 ${files[1]} ${files[2]}" "$(draft_call 0.0.1)"
+echo "ok existing_release"
+
+all_assets=$'deye-exporter_0.0.1_linux_amd64.tar.gz\ndeye-exporter_0.0.1_linux_arm64.tar.gz\ndeye-exporter_0.0.1_linux_armv7.tar.gz\nsha256sums.txt'
+
+make_release publish_complete 0.0.1
+FAKE_RELEASE_EXISTS=yes FAKE_VIEW=$all_assets expect_success existing_complete publish 0.0.1 "$release"
+expect_calls existing_complete "$(view_call 0.0.1)" "$(draft_call 0.0.1)"
+
+make_release publish_unpublished 0.0.1
+FAKE_RELEASE_EXISTS=yes FAKE_VIEW=$all_assets FAKE_DRAFT=true \
+  expect_failure existing_draft "draft:" publish 0.0.1 "$release"
+expect_calls existing_draft "$(view_call 0.0.1)" "$(draft_call 0.0.1)"
+
+make_release publish_unlisted 0.0.1
+FAKE_LIST_FAILS=yes expect_failure publish_list_fails "release list:" publish 0.0.1 "$release"
+expect_calls publish_list_fails "$(view_call 0.0.1)" "$list_call"
+
+make_release publish_bad_tag v0.0.1
+expect_failure bad_tag "release tag:" publish v0.0.1 "$release"
+expect_calls bad_tag
+
+make_release publish_damaged 0.0.1
+printf 'x' >>"${files[0]}"
+expect_failure damaged_file "checksum:" publish 0.0.1 "$release"
+expect_calls damaged_file
+
+make_release publish_other 0.0.1
+expect_failure other_version "named for:" publish 0.0.2 "$release"
+expect_calls other_version
