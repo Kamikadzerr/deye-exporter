@@ -346,10 +346,19 @@ echo "ok readme_names_every_target"
 # Each case looks for a whole line after its indentation, so a comment does not count.
 workflow_lines=$(sed 's/^[[:space:]]*//' "$repository/.github/workflows/ci.yml")
 
-grep -q -x -F -- "type=raw,value=latest,enable={{is_default_branch}}" <<<"$workflow_lines" ||
-  fail "main_moves_latest: ci.yml does not publish latest from main"
-echo "ok main_moves_latest"
-
 grep -q -x -F -- "flavor: latest=false" <<<"$workflow_lines" ||
-  fail "tag_does_not_move_latest: ci.yml lacks 'flavor: latest=false'"
-echo "ok tag_does_not_move_latest"
+  fail "latest_is_not_automatic: ci.yml lacks 'flavor: latest=false'"
+echo "ok latest_is_not_automatic"
+
+grep -q -x -F -- "type=raw,value=latest,enable=\${{ github.ref_type == 'tag' && !contains(github.ref_name, '-') }}" <<<"$workflow_lines" ||
+  fail "stable_tag_moves_latest: ci.yml does not publish latest from a stable tag"
+echo "ok stable_tag_moves_latest"
+
+if grep -q -F -- "is_default_branch" <<<"$workflow_lines"; then
+  fail "main_does_not_move_latest: ci.yml holds 'is_default_branch'"
+fi
+echo "ok main_does_not_move_latest"
+
+grep -q -x -F -- "needs: [test, binaries]" <<<"$workflow_lines" ||
+  fail "image_waits_for_binaries: ci.yml lacks 'needs: [test, binaries]'"
+echo "ok image_waits_for_binaries"

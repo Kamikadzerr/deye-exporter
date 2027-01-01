@@ -48,7 +48,7 @@ jobs:
         run: go test -race ./...
 
   image:
-    needs: test
+    needs: [test, binaries]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -69,11 +69,13 @@ jobs:
         uses: docker/metadata-action@v6
         with:
           images: ${{ env.IMAGE }}
-          # `latest` comes only from the raw line below, on main. Without this input
-          # the action also adds `latest` for every pushed tag, pre-releases included.
+          # Without this input the action adds `latest` for every pushed tag,
+          # pre-releases included.
           flavor: latest=false
+          # `latest` follows the stable tag that was pushed last. A tag with a hyphen is a
+          # pre-release, and a push to main publishes only `sha-<short>`.
           tags: |
-            type=raw,value=latest,enable={{is_default_branch}}
+            type=raw,value=latest,enable=${{ github.ref_type == 'tag' && !contains(github.ref_name, '-') }}
             type=ref,event=tag
             type=sha,prefix=sha-,format=short
 
@@ -118,8 +120,8 @@ jobs:
           go-version: ${{ steps.go.outputs.version }}
 
       # A tag names a commit of main, which was linted on its way there. The runner's
-      # shellcheck changes with its image, and a new warning must not stop a release
-      # after the image is pushed.
+      # shellcheck changes with its image, and a new warning must not block a tag:
+      # a tag cannot be corrected, only followed by a new version.
       - name: Lint the release scripts
         if: github.ref_type != 'tag'
         run: shellcheck scripts/*.sh

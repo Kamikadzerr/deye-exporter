@@ -325,10 +325,11 @@ CI (`.github/workflows/ci.yml`) runs `go vet` and `go test -race` on every pull 
 
 | Event | Tags pushed |
 | --- | --- |
-| Push to `main` | `latest`, `sha-<short commit>` |
-| Push of an `X.Y.Z` tag | `X.Y.Z`, `sha-<short commit>` |
+| Push to `main` | `sha-<short commit>` |
+| Push of an `X.Y.Z` tag | `X.Y.Z`, `latest`, `sha-<short commit>` |
+| Push of a pre-release tag, such as `0.2.0-rc.1` | the tag name, `sha-<short commit>` |
 
-`latest` moves on every merge to `main`. Pin an `X.Y.Z` or `sha-*` tag where you need a fixed version. Docker selects the native variant on both amd64 and arm64 hosts.
+`latest` is the stable release that was tagged last. A merge to `main` and a pre-release do not move it. CI builds the image only after the release archives pass their checks. Pin an `X.Y.Z` or `sha-*` tag where you need a fixed version. Docker selects the native variant on both amd64 and arm64 hosts.
 
 ## Releases
 
@@ -361,7 +362,9 @@ Cutting a release:
 
 1. Merge the change to `main`.
 2. Tag a commit on `main`: `git tag 0.2.0 <commit>`. CI rejects a tag that names a commit outside `main`. The tag check is part of the tagged commit, so tag only a commit that holds this workflow; an older commit runs the workflow that it holds.
-3. Push the tag: `git push origin 0.2.0`. Pushing the tag publishes the image and the release, after CI has tested the commit.
+3. Push the tag: `git push origin 0.2.0`. Pushing the tag publishes the image and the release, after CI has tested the commit. A stable tag also moves the image tag `latest`.
+
+Tag versions in rising order, because `latest` follows the stable tag that was pushed last, and a tag for an older version moves it back.
 
 A tag with a hyphen, such as `0.2.0-rc.1`, is a pre-release. A pre-release also pushes the image tag of its name, and it moves neither the image tag `latest` nor the release that GitHub marks "Latest".
 
