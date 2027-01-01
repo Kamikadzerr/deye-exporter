@@ -16,7 +16,7 @@ The owner confirmed these on 2027-01-01, with one change: a version tag has no l
 
 Exporter releases:
 
-1. An exporter release is a pushed tag `X.Y.Z` or `X.Y.Z-rc.N`. A version has no `v` and no other letter before it, by the owner's decision of 2027-01-01. A merge to `main` still moves only the `latest` image. The repository has no tag and no release today. The first tag is `0.2.0`. The design of 2026-12-25 wrote it as `v0.2.0`.
+1. An exporter release is a pushed tag `X.Y.Z` or `X.Y.Z-rc.N`. A version has no `v` and no other letter before it, by the owner's decision of 2027-01-01. A stable tag moves the image tag `latest`, and a merge to `main` does not (see the note below). The repository has no tag and no release today. The first tag is `0.2.0`. The design of 2026-12-25 wrote it as `v0.2.0`.
 2. Targets: `linux_amd64` and `linux_arm64` (the image's platforms) and `linux_armv7` (32-bit Raspberry Pi, which has no image). macOS, Windows and `armv6` are left out. They compile today, and each is one more line in `scripts/release-targets.txt`.
 3. **Changed by the licence:** assets are archives, `deye-exporter_<tag>_<target>.tar.gz`, each with the binary and `LICENSE`, plus `sha256sums.txt`. The licence then travels with every binary. The alternative is bare binaries with `LICENSE` as one more asset.
 4. Exporter notes are GitHub's generated list of merged pull requests since the previous stable exporter release. The label `metrics-contract` puts changes to metric names, labels or scales in the first group. The label `dashboards` keeps a pull request that changes only dashboards out of these notes.
@@ -25,7 +25,14 @@ Exporter releases:
 7. Release binaries use the Go version that the Dockerfile pins (`ARG GO_VERSION`, now 1.26.5), so the binary and the image come from one toolchain. Tests keep the version from `go.mod`.
 8. The `build_date` stamp of a release binary is the commit time in UTC, not the build time. The same tag then gives the same bytes and the same checksums. The image keeps its build time.
 
-Found in the review of Task 3 on 2027-01-01, and not yet confirmed by the owner: `docker/metadata-action` adds the image tag `latest` for every pushed git tag, pre-releases included. That is its default, `latest=auto`. The README has always said that a tag publishes only the tag and `sha-<short>`, and that `latest` moves on a merge to `main`. No tag was ever pushed, so nobody saw the difference. The metadata step of the `image` job therefore gets `flavor: latest=false`. The line `type=raw,value=latest` still publishes `latest` from `main`: in the action's source at `v6` (`src/meta.ts`), the `flavor` input controls only the extra `latest` tag, and a raw tag is always kept. The other choice is that `latest` follows the newest stable tag. That is the owner's to make. Without this fix, the rehearsal tag of Task 4 would move `latest`, which the deployment pulls.
+The image tag `latest` follows the stable tag that was pushed last, by the owner's decision of 2027-01-01. Before that decision, a merge to `main` moved it. The raw `latest` line of the metadata step is on only for a tag without a hyphen, which is the pre-release rule of `publish-release.sh`. The step also has `flavor: latest=false`. The default of `docker/metadata-action`, `latest=auto`, adds `latest` for every pushed git tag, pre-releases included. The review of Task 3 found that default. Nobody had seen it, because no tag was ever pushed. In the action's source at `v6` (`src/meta.ts`), the `flavor` input controls only that extra tag, and a raw tag is always kept.
+
+Three things follow from the decision:
+- `latest` stays where it is until the first stable tag.
+- A merge is no longer a release for the deployment, which pulls `latest`.
+- "Newest" holds only while versions rise. A tag for an older version, or a full rerun of the run of an older stable tag, moves `latest` back to that version.
+
+The `image` job waits for `binaries`, also by the owner's decision of 2027-01-01. No image is pushed unless the archives build and pass their checks.
 
 Licence:
 
@@ -50,13 +57,13 @@ Checked on 2027-01-01:
 - `grep -a -F` finds the stamp in cross-compiled binaries. The linker accepts a misspelled `-X main.versoin=...` silently and stamps nothing.
 - The apache.org text has 11358 bytes. A copy in the Go module cache has 11357 bytes and another checksum.
 - The tag filters `[0-9]*` and `v*` do not match `dashboards-1.0.0`.
-- `actionlint` passes on all workflow YAML in this plan. The `image` job changes only by the `flavor` input.
+- `actionlint` passes on all workflow YAML in this plan. The `image` job changes only in its `needs` line and in the `flavor` and `tags` inputs of its metadata step.
 
 ## Global Constraints
 
 - Do not push, open a pull request, merge, tag, create a label or publish a release without the owner's command. Tasks 4 and 8 list those steps.
 - Work on a branch, not on `main`: `github-releases` for Part A, `dashboards-releases` for Part B.
-- The steps of the `image` job stay as they are, with one exception: its metadata step gets `flavor: latest=false` (see the note under the exporter decisions). The top-level `permissions: contents: read` stays. Only jobs that publish get `contents: write`, and those jobs run no Go.
+- The steps of the `image` job stay as they are, with one exception: the `flavor` and `tags` inputs of its metadata step decide what moves `latest` (see the note under the exporter decisions). The job also waits for `binaries`. The top-level `permissions: contents: read` stays. Only jobs that publish get `contents: write`, and those jobs run no Go.
 - No change to the exporter's Go code and no new Go dependency. The read-only invariant is untouched.
 - Every script starts with `#!/usr/bin/env bash` and `set -euo pipefail`, and is executable (`100755` in `git ls-files -s`). It fails through a `fail` function that prints to stderr and exits 1.
 - A test that expects a failure is written `if command; then fail "..."; fi`. A bare `! command` does not stop a script under `set -e`.
@@ -343,11 +350,13 @@ git commit -m "Publish an exporter release from a tag and group its notes by lab
 Add the case `readme_names_every_target` to `scripts/release_test.sh`. For each line of `scripts/release-targets.txt`, `README.md` must contain `_<target>`.
 Run the tests. Expected: `FAIL: readme_names_every_target`.
 
-Add two cases that read `.github/workflows/ci.yml`. Each looks for a whole line, after its indentation, so a line in a comment does not count:
-- `tag_does_not_move_latest`: the file has the line `flavor: latest=false`.
-- `main_moves_latest`: the file has the line `type=raw,value=latest,enable={{is_default_branch}}`.
+Add four cases that read `.github/workflows/ci.yml`. Each looks at whole lines, after their indentation, so a line in a comment does not count:
+- `latest_is_not_automatic`: the file has the line `flavor: latest=false`.
+- `stable_tag_moves_latest`: the file has the line `type=raw,value=latest,enable=${{ github.ref_type == 'tag' && !contains(github.ref_name, '-') }}`.
+- `main_does_not_move_latest`: no line of the file holds `is_default_branch`.
+- `image_waits_for_binaries`: the file has the line `needs: [test, binaries]`.
 
-Run the tests. Expected: `FAIL: tag_does_not_move_latest`. The case `main_moves_latest` passes from the start: it keeps the line that publishes `latest` from `main`.
+Run the tests. Expected: the first of these cases fails, because the workflow is not changed yet.
 
 - [x] **Step 2: Start CI on the new tags, and check the tag in the `test` job**
 
@@ -397,8 +406,8 @@ In the `test` job, replace the checkout step and add one step after it:
           go-version: ${{ steps.go.outputs.version }}
 
       # A tag names a commit of main, which was linted on its way there. The runner's
-      # shellcheck changes with its image, and a new warning must not stop a release
-      # after the image is pushed.
+      # shellcheck changes with its image, and a new warning must not block a tag:
+      # a tag cannot be corrected, only followed by a new version.
       - name: Lint the release scripts
         if: github.ref_type != 'tag'
         run: shellcheck scripts/*.sh
@@ -445,16 +454,28 @@ In the `test` job, replace the checkout step and add one step after it:
         run: scripts/publish-release.sh "$GITHUB_REF_NAME" dist
 ```
 
-In the `image` job, add one input to the metadata step, between `images` and `tags`:
+In the `image` job, change three things. It waits for `binaries`:
 
 ```yaml
-          # `latest` comes only from the raw line below, on main. Without this input
-          # the action also adds `latest` for every pushed tag, pre-releases included.
+    needs: [test, binaries]
+```
+
+Its metadata step gets one input between `images` and `tags`, and another first line in `tags`:
+
+```yaml
+          # Without this input the action adds `latest` for every pushed tag,
+          # pre-releases included.
           flavor: latest=false
+          # `latest` follows the stable tag that was pushed last. A tag with a hyphen is a
+          # pre-release, and a push to main publishes only `sha-<short>`.
+          tags: |
+            type=raw,value=latest,enable=${{ github.ref_type == 'tag' && !contains(github.ref_name, '-') }}
+            type=ref,event=tag
+            type=sha,prefix=sha-,format=short
 ```
 
 Run: `actionlint .github/workflows/ci.yml`. Expected: no output.
-Run: `git diff main -- .github/workflows/ci.yml`. Expected: inside the `image` job, only those three added lines.
+Run: `git diff main -- .github/workflows/ci.yml`. Expected: inside the `image` job, only the `needs` line, the `flavor` input, the raw `latest` line and their comments differ.
 
 - [x] **Step 4: Add a `## Releases` section to `README.md`, after `## Published images`**
 
@@ -466,14 +487,15 @@ The section says, in this order:
 - Cutting a release, as numbered steps: merge to `main`, tag a commit on `main`, push the tag. CI then tests, pushes the image and publishes the release. The tag check is part of the tagged commit. So the tag step says: tag only a commit that holds this workflow, because an older commit runs the workflow that it holds.
 - A tag with a hyphen is a pre-release. It also pushes the image tag of its name. It moves neither the image tag `latest` nor the release that GitHub marks "Latest".
 - A cancelled run can leave a draft release. A rerun then uploads the missing files and fails until the owner publishes the draft on GitHub.
+- The last step of "Cutting a release" says that a stable tag also moves the image tag `latest`. One sentence after the steps says: tag versions in rising order, because `latest` follows the stable tag that was pushed last, and a tag for an older version moves it back.
 
-Also change `## Published images`: its first sentence names the archives that CI builds on every pull request, and its table and text write the tag as `X.Y.Z`, not `vX.Y.Z`.
+Also change `## Published images`: its first sentence names the archives that CI builds on every pull request, and its table and text write the tag as `X.Y.Z`, not `vX.Y.Z`. The table has three rows. A push to `main` pushes `sha-<short commit>`. A tag `X.Y.Z` pushes `X.Y.Z`, `latest` and `sha-<short commit>`. A pre-release tag pushes its name and `sha-<short commit>`. The text under the table says that `latest` is the stable release that was tagged last, that a merge to `main` and a pre-release do not move it, and that the image is built only after the archives pass their checks.
 
 In the two documents of 2026-12-25, write `0.2.0` where they say `v0.2.0`.
 
 - [x] **Step 5: Update `CLAUDE.md`, section "CI and published images"**
 
-Say four jobs, not two, and write the tag as `X.Y.Z` where the section says `v*`. Add these rules in the section's own style:
+Say four jobs, not two, and write the tag as `X.Y.Z` where the section says `v*`. The first paragraph says that `image` needs `test` and `binaries`, that a push to `main` pushes `sha-<short>`, and that a version tag pushes the tag name and `sha-<short>`, and `latest` too if the tag has no hyphen. The paragraph after the rules says that a stable tag moves `latest` on a public image that the deployment pulls, so a stable tag is the release, and a merge to `main` pushes only `sha-<short>`. Add these rules in the section's own style:
 - A job that publishes has `contents: write` and builds nothing.
 - The scripts never replace or delete a release or an asset.
 - A version tag has no letter before it: `0.2.0`, not `v0.2.0`. The image tag and `deye_exporter_build_info` carry the same text.
@@ -481,9 +503,10 @@ Say four jobs, not two, and write the tag as `X.Y.Z` where the section says `v*`
 - The binaries follow `ARG GO_VERSION` in the Dockerfile. Change it there, and both the image and the binaries move.
 - The stamp is checked by searching the binary, because the linker ignores a misspelled `-X` symbol. `verify-release.sh` searches for the version and the commit, and `scripts/release_test.sh` for the build date.
 - `binaries` runs `scripts/release_test.sh` on the runner. `ubuntu-latest` is Ubuntu 26.04 today, and the base image of that release has uutils coreutils, not GNU coreutils. The Docker image for local runs is Debian with GNU coreutils. A script can pass in one and fail in the other, so the run on a pull request is the real check.
-- `binaries` lints the scripts on a branch and a pull request, not on a tag.
+- `binaries` lints the scripts on a branch and a pull request, not on a tag. A newer shellcheck on the runner must not block a tag whose commit was linted on its way to `main`.
 - A new target is one line in `scripts/release-targets.txt` and one name in the README.
-- Only `main` moves the image tag `latest`. The metadata step has `flavor: latest=false`, because the action otherwise adds `latest` for every pushed tag. `scripts/release_test.sh` fails without that line.
+- `latest` follows the stable tag that was pushed last. The raw `latest` line is on only for a tag without a hyphen. `flavor: latest=false` stays, because the action otherwise adds `latest` for every pushed tag, pre-releases included. A tag for an older version, or a full rerun of an older stable tag's run, moves `latest` back. `scripts/release_test.sh` fails if one of these lines changes.
+- `image` needs `binaries`, so no image is pushed unless the archives build and pass their checks.
 
 - [x] **Step 6: Run everything and commit**
 
@@ -514,20 +537,20 @@ Also decide a tag ruleset for `[0-9]*` and `v*`: restrict who creates such a tag
 
 - [ ] **Step 4: Merge**
 
-A merge moves the `latest` image, as every merge does.
+A merge no longer moves the `latest` image. Before the merge, note its digest: `docker buildx imagetools inspect kamikadzerr/deye-exporter:latest`.
 Expected afterwards:
 - `gh repo view --json licenseInfo --jq .licenseInfo.spdxId` prints `Apache-2.0`.
-- When the `image` job of the run on `main` has finished, `docker buildx imagetools inspect kamikadzerr/deye-exporter:latest` and the same command for the tag `sha-<short commit>` of the merge commit show the same digest. `main` still publishes `latest`.
+- When the `image` job of the run on `main` has finished, the image tag `sha-<short commit>` of the merge commit exists, and `latest` shows the digest from before the merge.
 
 - [ ] **Step 5: Rehearse with a pre-release**
 
 Warning: this step publishes the image tag `0.2.0-rc.1` on Docker Hub and a public pre-release on GitHub. Removing them later is a separate decision.
 
-Before the push, note the digest of `latest`: `docker buildx imagetools inspect kamikadzerr/deye-exporter:latest`. Take it after the check of Step 4, when no run on `main` is still in progress.
+Before the push, check that no run on `main` is still in progress. The digest of `latest` is the one from Step 4.
 
 Run: `git fetch origin && git tag 0.2.0-rc.1 origin/main && git push origin 0.2.0-rc.1`
 Expected:
-- The same `imagetools inspect` command shows the digest it showed before the push. A tag does not move `latest`.
+- The `imagetools inspect` command of Step 4 shows the same digest for `latest`. A pre-release does not move it.
 - The digest of `sha-<short commit>` changes, because the tag run pushes that image tag again with the version in its stamp. The old workflow did the same, so this is not a fault.
 - `gh release view 0.2.0-rc.1 --json isPrerelease,isDraft,assets` shows a pre-release that is not a draft, with four assets.
 - `gh release list` does not mark it "Latest".
@@ -542,7 +565,7 @@ Expected: the job succeeds, its log names four skipped assets, and the release i
 Before the push, repeat the call of Step 2 with `-f target_commitish=main`. The pre-release exists now. With no stable release the script passes no start tag, so GitHub chooses the range, and it is not known whether GitHub starts at the pre-release. If the text lists no pull request, publish the release, and then copy the list from the notes of the pre-release into it on the website.
 
 The owner chooses the number. `0.2.0` is the proposal. Push the tag.
-Expected: a release marked "Latest", with four assets and the grouped notes, and the same tag on Docker Hub.
+Expected: a release marked "Latest", with four assets and the grouped notes, and the same tag on Docker Hub. The image tags `latest` and `0.2.0` show the same digest. This is the first time that `latest` moves.
 
 ### Known gaps after Part A
 
@@ -555,7 +578,7 @@ The reviews of 2027-01-01 left these open on purpose. None changes what a releas
 - `scripts/publish-release.sh` uploads every file of its directory, also one that `sha256sums.txt` does not list. In CI, `verify-release.sh` has rejected such a file before.
 - A failed `gh release upload` or `gh release create` stops the script with the text of `gh`, which does not start with the name of a check. No test covers a failed upload or a failed draft view.
 - A backport release gets the notes range of the highest stable release, not of the highest one below it. GitHub may also mark it "Latest".
-- On a tag, `image` and `binaries` run at the same time. If `binaries` fails, the image is pushed and no release exists. A rerun repairs it.
+- `latest` follows the stable tag that was pushed last, not the highest version. A tag for an older version, or a full rerun of an older stable tag's run, moves `latest` back. A check against the tags of the remote would close this.
 - A tag run pushes the image tag `sha-<short commit>` again, with the version in its stamp. The old workflow did the same.
 - `CLAUDE.md` says that a new target is one line. That holds for a plain `os_arch` name. `armv6` needs code in two scripts.
 - The case `readme_names_every_target` finds a target name anywhere in the README, also inside a longer word.
