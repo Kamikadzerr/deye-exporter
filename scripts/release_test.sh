@@ -212,6 +212,10 @@ reset_calls
 FAKE_LIST_FAILS=yes expect_failure latest_gh_fails "release list:" "$scripts/latest-release.sh" exporter
 expect_calls latest_gh_fails "$list_call"
 
+reset_calls
+expect_status 1 latest_unknown_series "unknown series" "$scripts/latest-release.sh" images
+expect_calls latest_unknown_series
+
 # Publishing an exporter release.
 
 # make_release NAME TAG writes three small archives for TAG and their checksums.
@@ -282,7 +286,7 @@ expect_calls existing_complete "$(view_call 0.0.1)" "$(draft_call 0.0.1)"
 
 make_release publish_unpublished 0.0.1
 FAKE_RELEASE_EXISTS=yes FAKE_VIEW=$all_assets FAKE_DRAFT=true \
-  expect_failure existing_draft "draft:" publish 0.0.1 "$release"
+  expect_failure existing_draft "is a draft" publish 0.0.1 "$release"
 expect_calls existing_draft "$(view_call 0.0.1)" "$(draft_call 0.0.1)"
 
 make_release publish_unlisted 0.0.1
