@@ -59,7 +59,7 @@ Checked on 2027-01-01:
 - Every script starts with `#!/usr/bin/env bash` and `set -euo pipefail`, and is executable (`100755` in `git ls-files -s`). It fails through a `fail` function that prints to stderr and exits 1.
 - A test that expects a failure is written `if command; then fail "..."; fi`. A bare `! command` does not stop a script under `set -e`.
 - The scripts never replace or delete a release or an asset: no `--clobber`, no `gh release delete`. The only edit of a published release is the one line of decision 11.
-- A failed `gh release list`, or a failed read of the notes, must fail the script. It must never look like "no release". A failed `gh release view` of the assets is read as "no release". That is safe, because the `gh release create` that follows fails if the release exists.
+- A failed `gh` call must fail the script. It must never look like "no release". There is one exception: if `gh release view` fails and its error output holds `release not found`, the release does not exist. `gh` 2.108 prints exactly that text for a missing release, and another text for every other failure (checked on 2027-01-01).
 - Every failure message starts with the name of its check, and a test names the message that it expects. A failure for another reason does not pass the test.
 - Build flags are the Dockerfile's (`Dockerfile:17-22`) plus `-buildvcs=false`: `CGO_ENABLED=0`, `-trimpath`, `-ldflags="-s -w -X main.version=... -X main.commit=... -X main.buildDate=..."`.
 - Run the scripts locally through Docker. The host's Go is 1.27.5 and its `tar` is not GNU tar:
@@ -234,8 +234,8 @@ git commit -m "Build the release archives with a script and verify what it built
 - Produces: `scripts/latest-release.sh SERIES [EXCLUDED_TAG]`. It runs `gh release list --exclude-drafts --exclude-pre-releases --limit 100 --json tagName --jq '.[].tagName'`. It keeps the tags that `check-release-tag.sh SERIES` accepts, drops EXCLUDED_TAG, and prints the highest one in version order (`sort -V`). With no such tag it prints nothing and exits 0.
 - Produces: `scripts/publish-release.sh TAG DIRECTORY`. It reads `GH_TOKEN` through `gh`. Behavior, in order:
   1. Make three checks before any `gh` call, and fail if one does not hold: TAG is an exporter tag [`release tag`], every archive in DIRECTORY is named `deye-exporter_<TAG>_*` [`named for`], and `sha256sum -c sha256sums.txt` passes [`checksum`].
-  2. Run `gh release view TAG --json assets --jq '.assets[].name'`. If it succeeds, the release exists. Print each file name that it printed as skipped. If files are missing, upload them in one `gh release upload TAG <files>` call. Then run `gh release view TAG --json isDraft --jq .isDraft`. If it prints `true`, fail [`draft`]: the owner publishes a draft by hand. Otherwise stop with exit status 0.
-  3. Otherwise run `gh release create TAG --verify-tag --title TAG --generate-notes`, with these additions in this order:
+  2. Run `gh release view TAG --json assets --jq '.assets[].name'`. If it succeeds, the release exists. Print each file name that it printed as skipped. If files are missing, upload them in one `gh release upload TAG <files>` call. Then run `gh release view TAG --json isDraft --jq .isDraft`. If it prints `true`, fail [`draft`]: the owner publishes a draft by hand. Otherwise stop with exit status 0. If the first view fails and its error output holds `release not found`, there is no release: go to step 3. If it fails in any other way, fail [`release view`] and make no other call.
+  3. With no release, run `gh release create TAG --verify-tag --title TAG --generate-notes`, with these additions in this order:
      - If `scripts/latest-release.sh exporter TAG` prints a tag: `--notes-start-tag <tag>`.
      - If TAG has a hyphen: `--prerelease --latest=false`.
      - Every file in DIRECTORY.
@@ -248,7 +248,8 @@ The tests put this fake first on `PATH` as `gh`. It ignores `--jq` and prints wh
 printf '%s\n' "$*" >> "$GH_CALLS"
 case "$1 $2" in
   "release view")
-    [ "${FAKE_RELEASE_EXISTS:-no}" = yes ] || exit 1
+    [ "${FAKE_VIEW_FAILS:-no}" = no ] || { echo "error connecting to the fake" >&2; exit 1; }
+    [ "${FAKE_RELEASE_EXISTS:-no}" = yes ] || { echo "release not found" >&2; exit 1; }
     case " $* " in *" isDraft "*) printf '%s' "${FAKE_DRAFT:-false}" ;; *) printf '%s' "${FAKE_VIEW:-}" ;; esac ;;
   "release list") [ "${FAKE_LIST_FAILS:-no}" = no ] || exit 1; printf '%s' "${FAKE_RELEASES:-}" ;;
   "release create" | "release edit") case " $* " in *" --notes-file - "*) cat > "$GH_NOTES" ;; esac ;;
@@ -269,6 +270,7 @@ Cases for `publish-release.sh`. Each makes its own directory of three small arch
 - `existing_release`: `FAKE_RELEASE_EXISTS=yes`, and `FAKE_VIEW` names `sha256sums.txt` and the `linux_amd64` archive. Calls: the view, one `release upload 0.0.1` with the two other archives, then the draft view.
 - `existing_complete`: all four names in `FAKE_VIEW`. Calls: the two views only.
 - `existing_draft`: as `existing_complete`, with `FAKE_DRAFT=true`. The script fails [`draft`].
+- `view_fails`: `FAKE_VIEW_FAILS=yes`. The script fails [`release view`]. Calls: the view only, so no release is created on a failure that is not "release not found".
 - `bad_tag` (`v0.0.1`) [`release tag`], `damaged_file` (one byte appended) [`checksum`], `other_version` (directory for `0.0.1`, tag `0.0.2`) [`named for`]: the script fails and `$GH_CALLS` is empty.
 
 - [ ] **Step 2: Run the tests to see them fail**
@@ -569,7 +571,7 @@ git commit -m "Check dashboards against another version of the exporter"
 - Produces: `scripts/publish-dashboards-release.sh TAG EXPORTER_TAG DIRECTORY`. Behavior, in order:
   The script works from the repository root. The assets are the files `DIRECTORY/*.json` in `LC_ALL=C` order, then the root's licence, written as `LICENSE`.
   1. Make three checks before any `gh` call, and fail if one does not hold: TAG is a dashboards tag [`release tag`], EXPORTER_TAG is an exporter tag [`release tag`] without a hyphen [`pre-release`], and DIRECTORY holds a `*.json` file [`no dashboard files`].
-  2. Run `gh release view TAG --json assets --jq '.assets[].name'`. If it succeeds, upload only the missing assets and leave the notes as they are. Then apply the draft rule of `publish-release.sh` [`draft`], and stop.
+  2. Run `gh release view TAG --json assets --jq '.assets[].name'`. If it succeeds, upload only the missing assets and leave the notes as they are. Then apply the draft rule of `publish-release.sh` [`draft`], and stop. A failed view is read as in `publish-release.sh`: only `release not found` means "no release", and any other failure fails [`release view`].
   3. Run `scripts/latest-release.sh dashboards TAG` for the previous release. Run `git log --format='- %s' <range> -- "DIRECTORY/*.json"`. The range is `<previous>..TAG`, or TAG alone if there is no previous release. If the list is empty, fail [`no dashboard changed`].
   4. Run `gh release create TAG --verify-tag --title TAG --latest=false --notes-file -`, then `--prerelease` if TAG has a hyphen after `dashboards-`, then the assets. The notes on standard input are:
 
@@ -598,6 +600,7 @@ The publish cases also put a fake `git` first on `PATH`. It appends its argument
 - `dashboards_pre_release`: tag `dashboards-1.1.0-rc.1`. The create call has `--prerelease`.
 - `dashboards_no_change`: an empty log. The script fails [`no dashboard changed`], and no create call is made.
 - `dashboards_existing`: `FAKE_RELEASE_EXISTS=yes` and all four names in `FAKE_VIEW`. Calls: the two views only. With `FAKE_DRAFT=true` the script fails [`draft`].
+- `dashboards_view_fails`: `FAKE_VIEW_FAILS=yes`. The script fails [`release view`]. Calls: the view only.
 - `dashboards_bad_exporter`: exporter tag empty, `v0.3.0` or `dashboards-1.0.0` [`release tag`], or `0.3.0-rc.1` [`pre-release`]. The script fails and `$GH_CALLS` is empty.
 
 The bump cases set `FAKE_RELEASE_EXISTS=yes` and put the notes in `FAKE_VIEW`. The notes have a hand-written paragraph before the line and one after it:
