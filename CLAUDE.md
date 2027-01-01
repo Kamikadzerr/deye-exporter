@@ -19,7 +19,7 @@ Container build: `docker build -t deye-exporter:local .` (BuildKit, cross-compil
 
 ## CI and published images
 
-`.github/workflows/ci.yml` has four jobs. `test` runs `go vet` and `go test -race` on every pull request and push. `image` needs `test`, builds linux/amd64 + linux/arm64, and pushes to Docker Hub `kamikadzerr/deye-exporter` only on a push to `main` (`latest`, `sha-<short>`) or a version tag `X.Y.Z` (the tag name, `sha-<short>`). Pull requests build but never push. `binaries` needs `test`, builds the release archives and verifies them on every pull request and push, and uploads them as the workflow artifact `binaries`. `release` runs only on a tag, needs `image` and `binaries`, and publishes that artifact as the GitHub release. Docker Hub credentials are the repo's Actions secrets `DOCKERHUB_USERNAME` and `DOCKERHUB_TOKEN`; nothing else uses them.
+`.github/workflows/ci.yml` has four jobs. `test` runs `go vet` and `go test -race` on every pull request and push. `image` needs `test` and `binaries`, builds linux/amd64 + linux/arm64, and pushes to Docker Hub `kamikadzerr/deye-exporter` only on a push to `main` (`sha-<short>`) or a version tag `X.Y.Z` (the tag name, `sha-<short>`, and `latest` if the tag has no hyphen). Pull requests build but never push. `binaries` needs `test`, builds the release archives and verifies them on every pull request and push, and uploads them as the workflow artifact `binaries`. `release` runs only on a tag, needs `image` and `binaries`, and publishes that artifact as the GitHub release. Docker Hub credentials are the repo's Actions secrets `DOCKERHUB_USERNAME` and `DOCKERHUB_TOKEN`; nothing else uses them.
 
 Rules for releases:
 
@@ -30,11 +30,12 @@ Rules for releases:
 - The binaries follow `ARG GO_VERSION` in the Dockerfile. Change it there, and both the image and the binaries move.
 - The stamp is checked by searching the binary, because the linker ignores a misspelled `-X` symbol. `verify-release.sh` searches for the version and the commit, and `scripts/release_test.sh` for the build date.
 - `binaries` runs `scripts/release_test.sh` on the runner. `ubuntu-latest` is Ubuntu 26.04 today, and the base image of that release has uutils coreutils, not GNU coreutils. The Docker image for local runs is Debian with GNU coreutils. A script can pass in one and fail in the other, so the run on a pull request is the real check.
-- `binaries` lints the scripts on a branch and a pull request, not on a tag.
+- `binaries` lints the scripts on a branch and a pull request, not on a tag. A newer shellcheck on the runner must not block a tag whose commit was linted on its way to `main`.
 - A new target is one line in `scripts/release-targets.txt` and one name in the README. Without the name, `scripts/release_test.sh` fails, and `binaries` runs it.
-- Only `main` moves the image tag `latest`. The metadata step has `flavor: latest=false`, because the action otherwise adds `latest` for every pushed tag. Without that line, `scripts/release_test.sh` fails.
+- `latest` follows the stable tag that was pushed last. The raw `latest` line is on only for a tag without a hyphen. `flavor: latest=false` stays, because the action otherwise adds `latest` for every pushed tag, pre-releases included. A tag for an older version, or a full rerun of an older stable tag's run, moves `latest` back. `scripts/release_test.sh` fails if one of these lines changes.
+- `image` needs `binaries`, so no image is pushed unless the archives build and pass their checks.
 
-A merge to `main` moves `latest` on a public image that the deployment pulls, so treat a merge as a release. The `VERSION` build arg is the tag name or `sha-<short>`, and surfaces in `deye_exporter_build_info`.
+A stable tag moves `latest` on a public image that the deployment pulls, so treat a stable tag as a release. A merge to `main` pushes only `sha-<short>`. The `VERSION` build arg is the tag name or `sha-<short>`, and surfaces in `deye_exporter_build_info`.
 
 The Dockerfile cross-compiles on `$BUILDPLATFORM` and its final stage is `scratch` + `COPY`, so the multi-arch build needs no QEMU. Keep it that way: a `RUN` in the final stage would need emulation on the arm64 leg.
 
