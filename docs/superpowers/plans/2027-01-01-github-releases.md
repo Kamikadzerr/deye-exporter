@@ -581,6 +581,8 @@ The reviews of 2027-01-01 left these open on purpose. None changes what a releas
 - `latest` follows the stable tag that was pushed last, not the highest version. A tag for an older version, or a rerun of the `image` job of an older stable tag, moves `latest` back. A check against the tags of the remote would close this.
 - Two stable tags that are pushed close together race for `latest`. Each tag has its own run, and `latest` goes to the `image` job that finishes last. Wait for one run before the next stable tag.
 - Until the first stable tag, `latest` is still the last build of `main` from before this merge.
+- No test reads the `tags` input of the step "Build and push". A `latest` that is added there passes the workflow cases.
+- The comment above the workflow cases in `scripts/release_test.sh` says that a YAML comment does not count. A comment line between `image:` and its `needs` line fails the case `image_waits_for_binaries`.
 - A tag run pushes the image tag `sha-<short commit>` again, with the version in its stamp. The old workflow did the same.
 - `CLAUDE.md` says that a new target is one line. That holds for a plain `os_arch` name. `armv6` needs code in two scripts.
 - The case `readme_names_every_target` finds a target name anywhere in the README, also inside a longer word.
