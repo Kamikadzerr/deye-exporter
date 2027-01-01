@@ -330,6 +330,10 @@ CI (`.github/workflows/ci.yml`) runs `go vet` and `go test -race` on every pull 
 
 `latest` moves on every merge to `main`. Pin a `vX.Y.Z` or `sha-*` tag where you need a fixed version. Docker selects the native variant on both amd64 and arm64 hosts.
 
+## License
+
+This project is licensed under the [Apache License 2.0](LICENSE).
+
 ## Source acknowledgements
 
 - [`adinetech/deye-prometheus`](https://github.com/adinetech/deye-prometheus) provided the metric catalog and decoding reference.
