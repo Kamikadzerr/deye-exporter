@@ -364,7 +364,7 @@ Cutting a release:
 2. Tag a commit on `main`: `git tag 0.2.0 <commit>`. CI rejects a tag that names a commit outside `main`. The tag check is part of the tagged commit, so tag only a commit that holds this workflow; an older commit runs the workflow that it holds.
 3. Push the tag: `git push origin 0.2.0`. Pushing the tag publishes the image and the release, after CI has tested the commit. A stable tag also moves the image tag `latest`.
 
-Tag versions in rising order, because `latest` follows the stable tag that was pushed last, and a tag for an older version moves it back.
+Tag versions in rising order, because `latest` follows the stable tag that was pushed last, and a tag for an older version moves it back. Wait for the run of one stable tag to finish before you push the next, because two runs at once race for `latest`.
 
 A tag with a hyphen, such as `0.2.0-rc.1`, is a pre-release. A pre-release also pushes the image tag of its name, and it moves neither the image tag `latest` nor the release that GitHub marks "Latest".
 

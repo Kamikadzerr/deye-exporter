@@ -343,7 +343,8 @@ echo "ok readme_names_every_target"
 
 # Workflow.
 
-# Each case looks for a whole line after its indentation, so a comment does not count.
+# The cases compare whole lines after their indentation, so a YAML comment does not count.
+# Inside the `tags` block a comment is part of the value, so there it counts.
 workflow_lines=$(sed 's/^[[:space:]]*//' "$repository/.github/workflows/ci.yml")
 
 grep -q -x -F -- "flavor: latest=false" <<<"$workflow_lines" ||
@@ -354,11 +355,20 @@ grep -q -x -F -- "type=raw,value=latest,enable=\${{ github.ref_type == 'tag' && 
   fail "stable_tag_moves_latest: ci.yml does not publish latest from a stable tag"
 echo "ok stable_tag_moves_latest"
 
-if grep -q -F -- "is_default_branch" <<<"$workflow_lines"; then
-  fail "main_does_not_move_latest: ci.yml holds 'is_default_branch'"
-fi
+# The block is every line indented deeper than `tags: |`. A blank line does not end it.
+image_tags=$(awk '
+  inside && NF && match($0, /[^ ]/) <= indentation { inside = 0 }
+  inside && NF { sub(/^ +/, ""); print }
+  /^ *tags: \|$/ { inside = 1; indentation = match($0, /[^ ]/) }
+' "$repository/.github/workflows/ci.yml")
+expected_tags="type=raw,value=latest,enable=\${{ github.ref_type == 'tag' && !contains(github.ref_name, '-') }}
+type=ref,event=tag
+type=sha,prefix=sha-,format=short"
+[ "$image_tags" = "$expected_tags" ] ||
+  fail "main_does_not_move_latest: the tags block of ci.yml holds other lines than expected: $image_tags"
 echo "ok main_does_not_move_latest"
 
-grep -q -x -F -- "needs: [test, binaries]" <<<"$workflow_lines" ||
-  fail "image_waits_for_binaries: ci.yml lacks 'needs: [test, binaries]'"
+image_first_line=$(sed -n '/^image:$/{n;p;}' <<<"$workflow_lines")
+[ "$image_first_line" = "needs: [test, binaries]" ] ||
+  fail "image_waits_for_binaries: the line after 'image:' in ci.yml is '$image_first_line'"
 echo "ok image_waits_for_binaries"
