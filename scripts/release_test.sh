@@ -162,7 +162,8 @@ cat >"$work/fake_gh/gh" <<'FAKE'
 printf '%s\n' "$*" >> "$GH_CALLS"
 case "$1 $2" in
   "release view")
-    [ "${FAKE_RELEASE_EXISTS:-no}" = yes ] || exit 1
+    [ "${FAKE_VIEW_FAILS:-no}" = no ] || { echo "error connecting to the fake" >&2; exit 1; }
+    [ "${FAKE_RELEASE_EXISTS:-no}" = yes ] || { echo "release not found" >&2; exit 1; }
     case " $* " in *" isDraft "*) printf '%s' "${FAKE_DRAFT:-false}" ;; *) printf '%s' "${FAKE_VIEW:-}" ;; esac ;;
   "release list") [ "${FAKE_LIST_FAILS:-no}" = no ] || exit 1; printf '%s' "${FAKE_RELEASES:-}" ;;
   "release create" | "release edit") case " $* " in *" --notes-file - "*) cat > "$GH_NOTES" ;; esac ;;
@@ -288,6 +289,10 @@ make_release publish_unpublished 0.0.1
 FAKE_RELEASE_EXISTS=yes FAKE_VIEW=$all_assets FAKE_DRAFT=true \
   expect_failure existing_draft "is a draft" publish 0.0.1 "$release"
 expect_calls existing_draft "$(view_call 0.0.1)" "$(draft_call 0.0.1)"
+
+make_release publish_unreachable 0.0.1
+FAKE_VIEW_FAILS=yes expect_failure view_fails "release view:" publish 0.0.1 "$release"
+expect_calls view_fails "$(view_call 0.0.1)"
 
 make_release publish_unlisted 0.0.1
 FAKE_LIST_FAILS=yes expect_failure publish_list_fails "release list:" publish 0.0.1 "$release"

@@ -22,7 +22,18 @@ done
   fail "checksum: sha256sums.txt in '$directory' does not match the archives"
 files=("$directory"/*)
 
-if assets=$(gh release view "$tag" --json assets --jq '.assets[].name'); then
+# Only "release not found" means that there is no release. After any other failure it may exist,
+# for example as a draft, and "gh release create" must not run.
+view_errors=$(mktemp)
+trap 'rm -f "$view_errors"' EXIT
+release_exists=yes
+if ! assets=$(gh release view "$tag" --json assets --jq '.assets[].name' 2>"$view_errors"); then
+  grep -q -F -- "release not found" "$view_errors" ||
+    fail "release view: gh could not tell whether release $tag exists: $(cat "$view_errors")"
+  release_exists=no
+fi
+
+if [ "$release_exists" = yes ]; then
   mapfile -t asset_names <<<"$assets"
   for asset_name in "${asset_names[@]}"; do
     [ -z "$asset_name" ] || echo "skipped: $asset_name"
