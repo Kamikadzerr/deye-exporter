@@ -30,7 +30,7 @@ The image tag `latest` follows the stable tag that was pushed last, by the owner
 Three things follow from the decision:
 - `latest` stays where it is until the first stable tag.
 - A merge is no longer a release for the deployment, which pulls `latest`.
-- "Newest" holds only while versions rise. A tag for an older version, or a full rerun of the run of an older stable tag, moves `latest` back to that version.
+- "Newest" holds only while versions rise. A tag for an older version, or a rerun of the `image` job of an older stable tag, moves `latest` back to that version.
 
 The `image` job waits for `binaries`, also by the owner's decision of 2027-01-01. No image is pushed unless the archives build and pass their checks.
 
@@ -353,8 +353,8 @@ Run the tests. Expected: `FAIL: readme_names_every_target`.
 Add four cases that read `.github/workflows/ci.yml`. Each looks at whole lines, after their indentation, so a line in a comment does not count:
 - `latest_is_not_automatic`: the file has the line `flavor: latest=false`.
 - `stable_tag_moves_latest`: the file has the line `type=raw,value=latest,enable=${{ github.ref_type == 'tag' && !contains(github.ref_name, '-') }}`.
-- `main_does_not_move_latest`: no line of the file holds `is_default_branch`.
-- `image_waits_for_binaries`: the file has the line `needs: [test, binaries]`.
+- `main_does_not_move_latest`: the `tags` block of the metadata step holds exactly three lines: the raw `latest` line above, `type=ref,event=tag` and `type=sha,prefix=sha-,format=short`. Any other line fails the case, so a second line that adds `latest` cannot pass in another spelling.
+- `image_waits_for_binaries`: the line after `image:` is `needs: [test, binaries]`. The line in another job does not count.
 
 Run the tests. Expected: the first of these cases fails, because the workflow is not changed yet.
 
@@ -487,7 +487,7 @@ The section says, in this order:
 - Cutting a release, as numbered steps: merge to `main`, tag a commit on `main`, push the tag. CI then tests, pushes the image and publishes the release. The tag check is part of the tagged commit. So the tag step says: tag only a commit that holds this workflow, because an older commit runs the workflow that it holds.
 - A tag with a hyphen is a pre-release. It also pushes the image tag of its name. It moves neither the image tag `latest` nor the release that GitHub marks "Latest".
 - A cancelled run can leave a draft release. A rerun then uploads the missing files and fails until the owner publishes the draft on GitHub.
-- The last step of "Cutting a release" says that a stable tag also moves the image tag `latest`. One sentence after the steps says: tag versions in rising order, because `latest` follows the stable tag that was pushed last, and a tag for an older version moves it back.
+- The last step of "Cutting a release" says that a stable tag also moves the image tag `latest`. Two sentences after the steps say: tag versions in rising order, because `latest` follows the stable tag that was pushed last, and a tag for an older version moves it back; and wait for the run of one stable tag before pushing the next, because two runs at once race for `latest`.
 
 Also change `## Published images`: its first sentence names the archives that CI builds on every pull request, and its table and text write the tag as `X.Y.Z`, not `vX.Y.Z`. The table has three rows. A push to `main` pushes `sha-<short commit>`. A tag `X.Y.Z` pushes `X.Y.Z`, `latest` and `sha-<short commit>`. A pre-release tag pushes its name and `sha-<short commit>`. The text under the table says that `latest` is the stable release that was tagged last, that a merge to `main` and a pre-release do not move it, and that the image is built only after the archives pass their checks.
 
@@ -505,7 +505,7 @@ Say four jobs, not two, and write the tag as `X.Y.Z` where the section says `v*`
 - `binaries` runs `scripts/release_test.sh` on the runner. `ubuntu-latest` is Ubuntu 26.04 today, and the base image of that release has uutils coreutils, not GNU coreutils. The Docker image for local runs is Debian with GNU coreutils. A script can pass in one and fail in the other, so the run on a pull request is the real check.
 - `binaries` lints the scripts on a branch and a pull request, not on a tag. A newer shellcheck on the runner must not block a tag whose commit was linted on its way to `main`.
 - A new target is one line in `scripts/release-targets.txt` and one name in the README.
-- `latest` follows the stable tag that was pushed last. The raw `latest` line is on only for a tag without a hyphen. `flavor: latest=false` stays, because the action otherwise adds `latest` for every pushed tag, pre-releases included. A tag for an older version, or a full rerun of an older stable tag's run, moves `latest` back. `scripts/release_test.sh` fails if one of these lines changes.
+- `latest` follows the stable tag that was pushed last. The raw `latest` line is on only for a tag without a hyphen. `flavor: latest=false` stays, because the action otherwise adds `latest` for every pushed tag, pre-releases included. A tag for an older version, or a rerun of the `image` job of an older stable tag, moves `latest` back. `scripts/release_test.sh` fails if one of these lines changes.
 - `image` needs `binaries`, so no image is pushed unless the archives build and pass their checks.
 
 - [x] **Step 6: Run everything and commit**
@@ -578,7 +578,9 @@ The reviews of 2027-01-01 left these open on purpose. None changes what a releas
 - `scripts/publish-release.sh` uploads every file of its directory, also one that `sha256sums.txt` does not list. In CI, `verify-release.sh` has rejected such a file before.
 - A failed `gh release upload` or `gh release create` stops the script with the text of `gh`, which does not start with the name of a check. No test covers a failed upload or a failed draft view.
 - A backport release gets the notes range of the highest stable release, not of the highest one below it. GitHub may also mark it "Latest".
-- `latest` follows the stable tag that was pushed last, not the highest version. A tag for an older version, or a full rerun of an older stable tag's run, moves `latest` back. A check against the tags of the remote would close this.
+- `latest` follows the stable tag that was pushed last, not the highest version. A tag for an older version, or a rerun of the `image` job of an older stable tag, moves `latest` back. A check against the tags of the remote would close this.
+- Two stable tags that are pushed close together race for `latest`. Each tag has its own run, and `latest` goes to the `image` job that finishes last. Wait for one run before the next stable tag.
+- Until the first stable tag, `latest` is still the last build of `main` from before this merge.
 - A tag run pushes the image tag `sha-<short commit>` again, with the version in its stamp. The old workflow did the same.
 - `CLAUDE.md` says that a new target is one line. That holds for a plain `os_arch` name. `armv6` needs code in two scripts.
 - The case `readme_names_every_target` finds a target name anywhere in the README, also inside a longer word.
