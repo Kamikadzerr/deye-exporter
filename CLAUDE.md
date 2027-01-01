@@ -19,7 +19,17 @@ Container build: `docker build -t deye-exporter:local .` (BuildKit, cross-compil
 
 ## CI and published images
 
-`.github/workflows/ci.yml` has two jobs. `test` runs `go vet` and `go test -race` on every pull request and push. `image` needs `test`, builds linux/amd64 + linux/arm64, and pushes to Docker Hub `kamikadzerr/deye-exporter` only on a push to `main` (`latest`, `sha-<short>`) or a `v*` tag (the tag name, `sha-<short>`). Pull requests build but never push. Docker Hub credentials are the repo's Actions secrets `DOCKERHUB_USERNAME` and `DOCKERHUB_TOKEN`; nothing else uses them.
+`.github/workflows/ci.yml` has four jobs. `test` runs `go vet` and `go test -race` on every pull request and push. `image` needs `test`, builds linux/amd64 + linux/arm64, and pushes to Docker Hub `kamikadzerr/deye-exporter` only on a push to `main` (`latest`, `sha-<short>`) or a version tag `X.Y.Z` (the tag name, `sha-<short>`). Pull requests build but never push. `binaries` needs `test`, builds the release archives and verifies them on every pull request and push, and uploads them as the workflow artifact `binaries`. `release` runs only on a tag, needs `image` and `binaries`, and publishes that artifact as the GitHub release. Docker Hub credentials are the repo's Actions secrets `DOCKERHUB_USERNAME` and `DOCKERHUB_TOKEN`; nothing else uses them.
+
+Rules for releases:
+
+- `release` can write to the repository (`contents: write`), so it builds nothing: it publishes what `binaries` built and verified.
+- The scripts never replace or delete a release or an asset. A rerun for an existing release uploads only the missing files, and it fails if the release is a draft, because the owner publishes a draft by hand.
+- A version tag has no letter before it: `0.2.0`, not `v0.2.0`. The image tag and `deye_exporter_build_info` carry the same text.
+- A tag that starts CI (a digit or `v` first) must be a version on `main`. Otherwise `test` fails, before the image push. The tag filter includes `v*` so that a `v` tag starts a run and fails there.
+- The binaries follow `ARG GO_VERSION` in the Dockerfile. Change it there, and both the image and the binaries move.
+- The stamp is checked by searching the binary, because the linker ignores a misspelled `-X` symbol.
+- A new target is one line in `scripts/release-targets.txt` and one name in the README. Without the name, `scripts/release_test.sh` fails, and `binaries` runs it.
 
 A merge to `main` moves `latest` on a public image that the deployment pulls, so treat a merge as a release. The `VERSION` build arg is the tag name or `sha-<short>`, and surfaces in `deye_exporter_build_info`.
 

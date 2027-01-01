@@ -126,7 +126,7 @@ The owner decides separately whether to ask the author of `adinetech/deye-promet
 
 Each step waits for the owner's word.
 
-- [ ] **Step 1:** Push and open the pull request. After the merge, tag `v0.2.0`; CI builds the image for the tag.
-- [ ] **Step 2:** In the deployment repository, on a local branch: pin the image to `v0.2.0`, replace its dashboards with the files of that tag, add a Prometheus-type data source for the present VictoriaMetrics next to the old one, set `DEYE_PV_STRINGS=none` for the sites without panels, and update its notes on where the dashboards come from.
+- [ ] **Step 1:** Push and open the pull request. After the merge, tag `0.2.0`; CI builds the image for the tag.
+- [ ] **Step 2:** In the deployment repository, on a local branch: pin the image to `0.2.0`, replace its dashboards with the files of that tag, add a Prometheus-type data source for the present VictoriaMetrics next to the old one, set `DEYE_PV_STRINGS=none` for the sites without panels, and update its notes on where the dashboards come from.
 - [ ] **Step 3:** Back up the server's settings, roll out the exporters one at a time with the check used on 2026-12-25, then the dashboards. Expected: only metrics named in the spec appear or disappear, and no panel shows an error.
 - [ ] **Step 4:** After one day, list the registers that changed most, and move live ones to `LiveInSettings`.

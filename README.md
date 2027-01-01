@@ -321,14 +321,49 @@ Build metadata can be supplied with `VERSION`, `COMMIT`, and `BUILD_DATE` build 
 
 ## Published images
 
-CI (`.github/workflows/ci.yml`) runs `go vet` and `go test -race` on every pull request and push, then builds a linux/amd64 + linux/arm64 OCI image index. Pull requests build the image without pushing it. Pushes publish to [`kamikadzerr/deye-exporter`](https://hub.docker.com/r/kamikadzerr/deye-exporter):
+CI (`.github/workflows/ci.yml`) runs `go vet` and `go test -race` on every pull request and push, then builds a linux/amd64 + linux/arm64 OCI image index and the release archives for linux/amd64, linux/arm64 and linux/armv7. Pull requests build the image without pushing it. Pushes publish to [`kamikadzerr/deye-exporter`](https://hub.docker.com/r/kamikadzerr/deye-exporter):
 
 | Event | Tags pushed |
 | --- | --- |
 | Push to `main` | `latest`, `sha-<short commit>` |
-| Push of a `vX.Y.Z` tag | `vX.Y.Z`, `sha-<short commit>` |
+| Push of an `X.Y.Z` tag | `X.Y.Z`, `sha-<short commit>` |
 
-`latest` moves on every merge to `main`. Pin a `vX.Y.Z` or `sha-*` tag where you need a fixed version. Docker selects the native variant on both amd64 and arm64 hosts.
+`latest` moves on every merge to `main`. Pin an `X.Y.Z` or `sha-*` tag where you need a fixed version. Docker selects the native variant on both amd64 and arm64 hosts.
+
+## Releases
+
+An exporter release is a tag `X.Y.Z`, with no `v` before the version. The image has the same tag. The release page on GitHub holds these files:
+
+- `deye-exporter_<tag>_linux_amd64.tar.gz`
+- `deye-exporter_<tag>_linux_arm64.tar.gz`
+- `deye-exporter_<tag>_linux_armv7.tar.gz`
+- `sha256sums.txt`
+
+To use a binary without the image, download one archive and `sha256sums.txt`, check the archive, and unpack it. This example takes release `0.2.0` for linux/amd64:
+
+```sh
+curl -LO https://github.com/Kamikadzerr/deye-exporter/releases/download/0.2.0/deye-exporter_0.2.0_linux_amd64.tar.gz
+curl -LO https://github.com/Kamikadzerr/deye-exporter/releases/download/0.2.0/sha256sums.txt
+sha256sum -c --ignore-missing sha256sums.txt
+tar -xzf deye-exporter_0.2.0_linux_amd64.tar.gz
+```
+
+The archive holds the `deye-exporter` binary and `LICENSE`.
+
+`deye_exporter_build_info` carries the tag, in the image and in a release binary. In a release binary, `build_date` is the commit time, so a build can be repeated.
+
+GitHub generates the release notes from the pull requests merged since the highest exporter release that is not a pre-release. Two labels change them:
+
+- `metrics-contract` lists a pull request first, as a change to metric names, labels or scales. Check dashboards and alerts against it.
+- `dashboards` leaves a pull request out of the notes. Use it only for a pull request that changes only dashboards.
+
+Cutting a release:
+
+1. Merge the change to `main`.
+2. Tag a commit on `main`: `git tag 0.2.0 <commit>`. CI rejects a tag that names a commit outside `main`.
+3. Push the tag: `git push origin 0.2.0`. Pushing the tag publishes the image and the release, after CI has tested the commit.
+
+A tag with a hyphen, such as `0.2.0-rc.1`, is a pre-release.
 
 ## License
 

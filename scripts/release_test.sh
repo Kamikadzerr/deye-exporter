@@ -310,3 +310,12 @@ expect_calls damaged_file
 make_release publish_other 0.0.1
 expect_failure other_version "named for:" publish 0.0.2 "$release"
 expect_calls other_version
+
+# README.
+
+mapfile -t targets <"$scripts/release-targets.txt"
+for target in "${targets[@]}"; do
+  grep -q -F -- "_$target" "$repository/README.md" ||
+    fail "readme_names_every_target: README.md does not name _$target"
+done
+echo "ok readme_names_every_target"
