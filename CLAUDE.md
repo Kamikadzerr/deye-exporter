@@ -30,6 +30,7 @@ Rules for releases:
 - The binaries follow `ARG GO_VERSION` in the Dockerfile. Change it there, and both the image and the binaries move.
 - The stamp is checked by searching the binary, because the linker ignores a misspelled `-X` symbol.
 - A new target is one line in `scripts/release-targets.txt` and one name in the README. Without the name, `scripts/release_test.sh` fails, and `binaries` runs it.
+- Only `main` moves the image tag `latest`. The metadata step has `flavor: latest=false`, because the action otherwise adds `latest` for every pushed tag. Without that line, `scripts/release_test.sh` fails.
 
 A merge to `main` moves `latest` on a public image that the deployment pulls, so treat a merge as a release. The `VERSION` build arg is the tag name or `sha-<short>`, and surfaces in `deye_exporter_build_info`.
 

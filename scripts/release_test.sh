@@ -319,3 +319,16 @@ for target in "${targets[@]}"; do
     fail "readme_names_every_target: README.md does not name _$target"
 done
 echo "ok readme_names_every_target"
+
+# Workflow.
+
+# Each case looks for a whole line after its indentation, so a comment does not count.
+workflow_lines=$(sed 's/^[[:space:]]*//' "$repository/.github/workflows/ci.yml")
+
+grep -q -x -F -- "type=raw,value=latest,enable={{is_default_branch}}" <<<"$workflow_lines" ||
+  fail "main_moves_latest: ci.yml does not publish latest from main"
+echo "ok main_moves_latest"
+
+grep -q -x -F -- "flavor: latest=false" <<<"$workflow_lines" ||
+  fail "tag_does_not_move_latest: ci.yml lacks 'flavor: latest=false'"
+echo "ok tag_does_not_move_latest"

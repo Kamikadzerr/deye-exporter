@@ -69,6 +69,9 @@ jobs:
         uses: docker/metadata-action@v6
         with:
           images: ${{ env.IMAGE }}
+          # `latest` comes only from the raw line below, on main. Without this input
+          # the action also adds `latest` for every pushed tag, pre-releases included.
+          flavor: latest=false
           tags: |
             type=raw,value=latest,enable={{is_default_branch}}
             type=ref,event=tag
