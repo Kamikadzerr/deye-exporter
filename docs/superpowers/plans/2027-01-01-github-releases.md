@@ -114,7 +114,7 @@ Checked on 2027-01-01:
 - Produces: `scripts/verify-release.sh VERSION COMMIT OUTPUT_DIRECTORY`. It exits 0 only if every check in Step 5 holds.
 - Produces: `scripts/release_test.sh`. It prints `ok <name>` for each case and exits 1 at the first failure. It writes only under `mktemp -d`.
 
-- [ ] **Step 1: Write the failing tests in `scripts/release_test.sh`**
+- [x] **Step 1: Write the failing tests in `scripts/release_test.sh`**
 
 Start with these helpers, then one call per case:
 
@@ -166,12 +166,12 @@ Known defects. Each starts from a fresh copy of `$work/first` and must make veri
 
 Each of these cases expects the name of the check with its colon, such as `checksum:`. The bare name also matches a message of another check that only mentions the word.
 
-- [ ] **Step 2: Run the tests to see them fail**
+- [x] **Step 2: Run the tests to see them fail**
 
 Run: the Docker command from Global Constraints.
 Expected: `FAIL: licence_is_unchanged`.
 
-- [ ] **Step 3: Add the licence**
+- [x] **Step 3: Add the licence**
 
 Download `https://www.apache.org/licenses/LICENSE-2.0.txt` to `LICENSE` and change no byte. Add a `## License` section to `README.md`, before `## Source acknowledgements`: the project is under Apache-2.0, with a link to `LICENSE`. Keep the acknowledgements as they are.
 
@@ -182,7 +182,7 @@ git add LICENSE README.md scripts/release_test.sh
 git commit -m "License the project under Apache-2.0"
 ```
 
-- [ ] **Step 4: Write `scripts/release-targets.txt`, `scripts/check-release-tag.sh` and `scripts/build-release.sh`**
+- [x] **Step 4: Write `scripts/release-targets.txt`, `scripts/check-release-tag.sh` and `scripts/build-release.sh`**
 
 Before it compiles, `build-release.sh` fails in three cases:
 - VERSION is neither an exporter tag nor `sha-<7 hex digits>` [`version`].
@@ -201,7 +201,7 @@ tar --sort=name --owner=0 --group=0 --numeric-owner --mtime="$build_date" \
   > "$output_directory/deye-exporter_${version}_${target}.tar.gz"
 ```
 
-- [ ] **Step 5: Write `scripts/verify-release.sh`**
+- [x] **Step 5: Write `scripts/verify-release.sh`**
 
 It makes five checks, in this order. The name in brackets starts the failure message:
 1. [`file list`] The directory holds one archive for each line of `scripts/release-targets.txt`, `sha256sums.txt`, and nothing else.
@@ -210,18 +210,18 @@ It makes five checks, in this order. The name in brackets starts the failure mes
 4. [`build settings`] For each binary, `go version -m` reports what the archive's name says: `GOOS`, `GOARCH` and, for `armv7`, `GOARM`. It also reports `CGO_ENABLED=0`, `-trimpath=true` and the Go version of the Dockerfile.
 5. [`stamp`] Each binary holds VERSION and COMMIT as bytes (`grep -q -a -F -- "$version"`). This is the only check that catches a misspelled `-X` symbol. A short version such as `1.0.1` can also match a module version inside the binary. The probe version and the `sha-` versions are unique, and they go through the same build line, so the tests and every pull request prove the symbol names.
 
-- [ ] **Step 6: Run the tests to see them pass**
+- [x] **Step 6: Run the tests to see them pass**
 
 Run: the Docker command.
 Expected: an `ok` line for every case of Step 1, and exit status 0.
 
-- [ ] **Step 7: Prove the stamp check with a defect that the linker accepts**
+- [x] **Step 7: Prove the stamp check with a defect that the linker accepts**
 
 In `scripts/build-release.sh`, change `main.version` to `main.versoin`. Run the tests.
 Expected: `FAIL` in `build_and_verify`, at the verify call, with the message `stamp`.
 Change it back and run the tests again. Expected: exit status 0.
 
-- [ ] **Step 8: Lint and commit**
+- [x] **Step 8: Lint and commit**
 
 Run: `shellcheck scripts/*.sh`. Expected: no output.
 
@@ -247,7 +247,7 @@ git commit -m "Build the release archives with a script and verify what it built
      - If TAG has a hyphen: `--prerelease --latest=false`.
      - Every file in DIRECTORY.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 The tests put this fake first on `PATH` as `gh`. It ignores `--jq` and prints what the real command prints after `--jq`. Tasks 2 and 6 use the same fake:
 
@@ -280,19 +280,19 @@ Cases for `publish-release.sh`. Each makes its own directory of three small arch
 - `view_fails`: `FAKE_VIEW_FAILS=yes`. The script fails [`release view`]. Calls: the view only, so no release is created on a failure that is not "release not found".
 - `bad_tag` (`v0.0.1`) [`release tag`], `damaged_file` (one byte appended) [`checksum`], `other_version` (directory for `0.0.1`, tag `0.0.2`) [`named for`]: the script fails and `$GH_CALLS` is empty.
 
-- [ ] **Step 2: Run the tests to see them fail**
+- [x] **Step 2: Run the tests to see them fail**
 
 Run: the Docker command.
 Expected: the cases of Task 1 pass, then `FAIL: latest_exporter`.
 
-- [ ] **Step 3: Write `scripts/latest-release.sh` and `scripts/publish-release.sh`**
+- [x] **Step 3: Write `scripts/latest-release.sh` and `scripts/publish-release.sh`**
 
-- [ ] **Step 4: Run the tests to see them pass**
+- [x] **Step 4: Run the tests to see them pass**
 
 Run: the Docker command.
 Expected: an `ok` line for every case of Tasks 1 and 2, and exit status 0.
 
-- [ ] **Step 5: Write `.github/release.yml`**
+- [x] **Step 5: Write `.github/release.yml`**
 
 ```yaml
 changelog:
@@ -320,7 +320,7 @@ changelog:
 Run: `ruby -e 'require "yaml"; puts YAML.load_file(".github/release.yml")["changelog"]["categories"].map { |category| category["title"] }'`
 Expected: the five titles, in this order.
 
-- [ ] **Step 6: Lint and commit**
+- [x] **Step 6: Lint and commit**
 
 Run: `shellcheck scripts/*.sh`. Expected: no output.
 
@@ -338,7 +338,7 @@ git commit -m "Publish an exporter release from a tag and group its notes by lab
 - Consumes: the scripts of Tasks 1 and 2, with the arguments given there.
 - Produces: the workflow artifact `binaries` (the three archives and `sha256sums.txt`), and the jobs `binaries` and `release`.
 
-- [ ] **Step 1: Write the failing test**
+- [x] **Step 1: Write the failing test**
 
 Add the case `readme_names_every_target` to `scripts/release_test.sh`. For each line of `scripts/release-targets.txt`, `README.md` must contain `_<target>`.
 Run the tests. Expected: `FAIL: readme_names_every_target`.
@@ -349,7 +349,7 @@ Add two cases that read `.github/workflows/ci.yml`. Each looks for a whole line,
 
 Run the tests. Expected: `FAIL: tag_does_not_move_latest`. The case `main_moves_latest` passes from the start: it keeps the line that publishes `latest` from `main`.
 
-- [ ] **Step 2: Start CI on the new tags, and check the tag in the `test` job**
+- [x] **Step 2: Start CI on the new tags, and check the tag in the `test` job**
 
 Replace the `tags` line under `on.push`:
 
@@ -378,7 +378,7 @@ In the `test` job, replace the checkout step and add one step after it:
           fi
 ```
 
-- [ ] **Step 3: Add the `binaries` and `release` jobs after `image`**
+- [x] **Step 3: Add the `binaries` and `release` jobs after `image`**
 
 ```yaml
   binaries:
@@ -456,7 +456,7 @@ In the `image` job, add one input to the metadata step, between `images` and `ta
 Run: `actionlint .github/workflows/ci.yml`. Expected: no output.
 Run: `git diff main -- .github/workflows/ci.yml`. Expected: inside the `image` job, only those three added lines.
 
-- [ ] **Step 4: Add a `## Releases` section to `README.md`, after `## Published images`**
+- [x] **Step 4: Add a `## Releases` section to `README.md`, after `## Published images`**
 
 The section says, in this order:
 - An exporter release is a tag `X.Y.Z`, with no `v` before the version. Its page on GitHub holds `deye-exporter_<tag>_linux_amd64.tar.gz`, `_linux_arm64.tar.gz`, `_linux_armv7.tar.gz` and `sha256sums.txt`. The image has the same tag.
@@ -471,7 +471,7 @@ Also change `## Published images`: its first sentence names the archives that CI
 
 In the two documents of 2026-12-25, write `0.2.0` where they say `v0.2.0`.
 
-- [ ] **Step 5: Update `CLAUDE.md`, section "CI and published images"**
+- [x] **Step 5: Update `CLAUDE.md`, section "CI and published images"**
 
 Say four jobs, not two, and write the tag as `X.Y.Z` where the section says `v*`. Add these rules in the section's own style:
 - A job that publishes has `contents: write` and builds nothing.
@@ -485,7 +485,7 @@ Say four jobs, not two, and write the tag as `X.Y.Z` where the section says `v*`
 - A new target is one line in `scripts/release-targets.txt` and one name in the README.
 - Only `main` moves the image tag `latest`. The metadata step has `flavor: latest=false`, because the action otherwise adds `latest` for every pushed tag. `scripts/release_test.sh` fails without that line.
 
-- [ ] **Step 6: Run everything and commit**
+- [x] **Step 6: Run everything and commit**
 
 Run: the Docker command. Expected: an `ok` line for every case, and exit status 0.
 Run: the `go vet` and `go test -race` command from `CLAUDE.md`. Expected: pass, as before.
@@ -543,6 +543,22 @@ Before the push, repeat the call of Step 2 with `-f target_commitish=main`. The 
 
 The owner chooses the number. `0.2.0` is the proposal. Push the tag.
 Expected: a release marked "Latest", with four assets and the grouped notes, and the same tag on Docker Hub.
+
+### Known gaps after Part A
+
+The reviews of 2027-01-01 left these open on purpose. None changes what a release holds. The start of Part B lists the ones that Part B must close.
+
+- `scripts/verify-release.sh` has no test for its Go version, `CGO_ENABLED` and `-trimpath` checks. Each test needs one more Go build with other flags.
+- The comment above the stamp check in `scripts/verify-release.sh` says that it is the only check of a misspelled `-X` symbol. That is true for the version and the commit. The case `build_date_is_stamped` checks the build date.
+- `scripts/build-release.sh` accepts an empty COMMIT or BUILD_DATE. CI takes both from git.
+- The archive modes `0755` and `0644` are set, and no test reads them back.
+- `scripts/publish-release.sh` uploads every file of its directory, also one that `sha256sums.txt` does not list. In CI, `verify-release.sh` has rejected such a file before.
+- A failed `gh release upload` or `gh release create` stops the script with the text of `gh`, which does not start with the name of a check. No test covers a failed upload or a failed draft view.
+- A backport release gets the notes range of the highest stable release, not of the highest one below it. GitHub may also mark it "Latest".
+- On a tag, `image` and `binaries` run at the same time. If `binaries` fails, the image is pushed and no release exists. A rerun repairs it.
+- A tag run pushes the image tag `sha-<short commit>` again, with the version in its stamp. The old workflow did the same.
+- `CLAUDE.md` says that a new target is one line. That holds for a plain `os_arch` name. `armv6` needs code in two scripts.
+- The case `readme_names_every_target` finds a target name anywhere in the README, also inside a longer word.
 
 ---
 
