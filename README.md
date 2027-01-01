@@ -342,17 +342,17 @@ An exporter release is a tag `X.Y.Z`, with no `v` before the version. The image 
 To use a binary without the image, download one archive and `sha256sums.txt`, check the archive, and unpack it. This example takes release `0.2.0` for linux/amd64:
 
 ```sh
-curl -LO https://github.com/Kamikadzerr/deye-exporter/releases/download/0.2.0/deye-exporter_0.2.0_linux_amd64.tar.gz
-curl -LO https://github.com/Kamikadzerr/deye-exporter/releases/download/0.2.0/sha256sums.txt
+curl -fLO https://github.com/Kamikadzerr/deye-exporter/releases/download/0.2.0/deye-exporter_0.2.0_linux_amd64.tar.gz
+curl -fLO https://github.com/Kamikadzerr/deye-exporter/releases/download/0.2.0/sha256sums.txt
 sha256sum -c --ignore-missing sha256sums.txt
 tar -xzf deye-exporter_0.2.0_linux_amd64.tar.gz
 ```
 
-The archive holds the `deye-exporter` binary and `LICENSE`.
+Without `-f`, `curl` saves an error page under the archive's name. The archive holds the `deye-exporter` binary and `LICENSE`.
 
 `deye_exporter_build_info` carries the tag, in the image and in a release binary. In a release binary, `build_date` is the commit time, so a build can be repeated.
 
-GitHub generates the release notes from the pull requests merged since the highest exporter release that is not a pre-release. Two labels change them:
+GitHub generates the release notes from the pull requests merged since the highest exporter release that is not a pre-release. The first release has no earlier stable release, so GitHub chooses where its notes start. Two labels change them:
 
 - `metrics-contract` lists a pull request first, as a change to metric names, labels or scales. Check dashboards and alerts against it.
 - `dashboards` leaves a pull request out of the notes. Use it only for a pull request that changes only dashboards.
@@ -360,10 +360,12 @@ GitHub generates the release notes from the pull requests merged since the highe
 Cutting a release:
 
 1. Merge the change to `main`.
-2. Tag a commit on `main`: `git tag 0.2.0 <commit>`. CI rejects a tag that names a commit outside `main`.
+2. Tag a commit on `main`: `git tag 0.2.0 <commit>`. CI rejects a tag that names a commit outside `main`. The tag check is part of the tagged commit, so tag only a commit that holds this workflow; an older commit runs the workflow that it holds.
 3. Push the tag: `git push origin 0.2.0`. Pushing the tag publishes the image and the release, after CI has tested the commit.
 
-A tag with a hyphen, such as `0.2.0-rc.1`, is a pre-release.
+A tag with a hyphen, such as `0.2.0-rc.1`, is a pre-release. A pre-release also pushes the image tag of its name, and it moves neither the image tag `latest` nor the release that GitHub marks "Latest".
+
+A cancelled run can leave a draft release; a rerun then uploads the missing files and fails until the owner publishes the draft on GitHub.
 
 ## License
 

@@ -117,10 +117,15 @@ jobs:
         with:
           go-version: ${{ steps.go.outputs.version }}
 
-      - name: Check the release scripts
-        run: |
-          shellcheck scripts/*.sh
-          scripts/release_test.sh
+      # A tag names a commit of main, which was linted on its way there. The runner's
+      # shellcheck changes with its image, and a new warning must not stop a release
+      # after the image is pushed.
+      - name: Lint the release scripts
+        if: github.ref_type != 'tag'
+        run: shellcheck scripts/*.sh
+
+      - name: Test the release scripts
+        run: scripts/release_test.sh
 
       - name: Build and verify
         run: |

@@ -5,8 +5,9 @@ set -euo pipefail
 
 fail() { echo "$*" >&2; exit 1; }
 
-[ $# -eq 3 ] && [ -n "$1" ] && [ -n "$2" ] ||
+if [ $# -ne 3 ] || [ -z "$1" ] || [ -z "$2" ]; then
   fail "usage: verify-release.sh VERSION COMMIT OUTPUT_DIRECTORY"
+fi
 version=$1
 commit=$2
 output_directory=$3

@@ -26,9 +26,11 @@ Rules for releases:
 - `release` can write to the repository (`contents: write`), so it builds nothing: it publishes what `binaries` built and verified.
 - The scripts never replace or delete a release or an asset. A rerun for an existing release uploads only the missing files, and it fails if the release is a draft, because the owner publishes a draft by hand.
 - A version tag has no letter before it: `0.2.0`, not `v0.2.0`. The image tag and `deye_exporter_build_info` carry the same text.
-- A tag that starts CI (a digit or `v` first) must be a version on `main`. Otherwise `test` fails, before the image push. The tag filter includes `v*` so that a `v` tag starts a run and fails there.
+- A tag that starts CI (a digit or `v` first) must be a version on `main`. Otherwise `test` fails, before the image push. The tag filter includes `v*` so that a `v` tag starts a run and fails there. This holds only for a commit that has this workflow: a commit older than the merge runs the old one, where a `v` tag pushes the image and moves `latest`, and a tag without a letter starts no run.
 - The binaries follow `ARG GO_VERSION` in the Dockerfile. Change it there, and both the image and the binaries move.
-- The stamp is checked by searching the binary, because the linker ignores a misspelled `-X` symbol.
+- The stamp is checked by searching the binary, because the linker ignores a misspelled `-X` symbol. `verify-release.sh` searches for the version and the commit, and `scripts/release_test.sh` for the build date.
+- `binaries` runs `scripts/release_test.sh` on the runner. `ubuntu-latest` is Ubuntu 26.04 today, and the base image of that release has uutils coreutils, not GNU coreutils. The Docker image for local runs is Debian with GNU coreutils. A script can pass in one and fail in the other, so the run on a pull request is the real check.
+- `binaries` lints the scripts on a branch and a pull request, not on a tag.
 - A new target is one line in `scripts/release-targets.txt` and one name in the README. Without the name, `scripts/release_test.sh` fails, and `binaries` runs it.
 - Only `main` moves the image tag `latest`. The metadata step has `flavor: latest=false`, because the action otherwise adds `latest` for every pushed tag. Without that line, `scripts/release_test.sh` fails.
 

@@ -44,13 +44,13 @@ for tag in 0.1.0 1.2.3 10.20.30 0.2.0-rc.1; do
   expect_success "exporter_accepts_$tag" "$scripts/check-release-tag.sh" exporter "$tag"
 done
 for tag in v0.1.0 V1.2.3 foo 1 1.2 01.2.3 1.2.3+build 1.2.3- dashboards-1.0.0 ""; do
-  expect_status 1 "exporter_rejects_$tag" "release tag" "$scripts/check-release-tag.sh" exporter "$tag"
+  expect_status 1 "exporter_rejects_$tag" "release tag:" "$scripts/check-release-tag.sh" exporter "$tag"
 done
 for tag in dashboards-1.0.0 dashboards-1.1.0-rc.1; do
   expect_success "dashboards_accepts_$tag" "$scripts/check-release-tag.sh" dashboards "$tag"
 done
 for tag in 1.0.0 dashboards-v1.0.0 dashboards-foo; do
-  expect_status 1 "dashboards_rejects_$tag" "release tag" "$scripts/check-release-tag.sh" dashboards "$tag"
+  expect_status 1 "dashboards_rejects_$tag" "release tag:" "$scripts/check-release-tag.sh" dashboards "$tag"
 done
 expect_status 1 images_series_is_unknown "unknown series" "$scripts/check-release-tag.sh" images 1.0.0
 
@@ -69,6 +69,16 @@ output=$(build "$work/second" 2>&1) || fail "rebuild_is_identical: the build fai
 cmp "$work/first/sha256sums.txt" "$work/second/sha256sums.txt" ||
   fail "rebuild_is_identical: the checksums differ"
 echo "ok rebuild_is_identical"
+
+# verify-release.sh does not get the build date, so only this case checks main.buildDate.
+mapfile -t targets <"$scripts/release-targets.txt"
+for target in "${targets[@]}"; do
+  mkdir -p "$work/stamped/$target"
+  tar -xzf "$work/first/deye-exporter_${version}_$target.tar.gz" -C "$work/stamped/$target"
+  grep -q -a -F -- "$build_date" "$work/stamped/$target/deye-exporter" ||
+    fail "build_date_is_stamped: the binary of $target does not hold '$build_date'"
+done
+echo "ok build_date_is_stamped"
 
 mkdir "$work/fake_go"
 cat >"$work/fake_go/go" <<'FAKE'
@@ -121,38 +131,49 @@ expect_rejected() {
 
 copy_release changed_archive
 printf 'x' >>"$(archive_of linux_arm64)"
-expect_rejected changed_archive "checksum"
+expect_rejected changed_archive "checksum:"
 
 copy_release wrong_architecture
 unpack linux_amd64
 pack linux_arm64 deye-exporter LICENSE
 write_checksums
-expect_rejected wrong_architecture "build settings"
+expect_rejected wrong_architecture "build settings:"
 
 copy_release wrong_version
 for archive in "$release"/*.tar.gz; do
   mv "$archive" "${archive/_"$version"_/_"$other_version"_}"
 done
 write_checksums
-expect_failure wrong_version "stamp" "$scripts/verify-release.sh" "$other_version" "$commit" "$release"
+expect_failure wrong_version "stamp:" "$scripts/verify-release.sh" "$other_version" "$commit" "$release"
 
 copy_release wrong_commit
-expect_failure wrong_commit "stamp" "$scripts/verify-release.sh" "$version" "$other_commit" "$release"
+expect_failure wrong_commit "stamp:" "$scripts/verify-release.sh" "$version" "$other_commit" "$release"
 
 copy_release missing_licence
 unpack linux_arm64
 pack linux_arm64 deye-exporter
 write_checksums
-expect_rejected missing_licence "archive contents"
+expect_rejected missing_licence "archive contents:"
 
 copy_release missing_target
 rm "$(archive_of linux_armv7)"
 write_checksums
-expect_rejected missing_target "file list"
+expect_rejected missing_target "file list:"
 
 copy_release extra_file
 echo "notes" >"$release/notes.txt"
-expect_rejected extra_file "file list"
+expect_rejected extra_file "file list:"
+
+copy_release unlisted_archive
+sed -i '/_linux_armv7\.tar\.gz$/d' "$release/sha256sums.txt"
+expect_rejected unlisted_archive "checksum: sha256sums.txt does not list"
+
+copy_release changed_licence
+unpack linux_arm64
+printf 'x' >>"$staging/LICENSE"
+pack linux_arm64 deye-exporter LICENSE
+write_checksums
+expect_rejected changed_licence "archive contents: the LICENSE"
 
 # The fake gh. It ignores --jq and prints what the real command prints after --jq.
 
