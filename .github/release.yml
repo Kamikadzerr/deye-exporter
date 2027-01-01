@@ -1,0 +1,20 @@
+changelog:
+  exclude:
+    labels:
+      - dashboards
+  categories:
+    - title: Changes to metric names, labels or scales (check dashboards and alerts)
+      labels:
+        - metrics-contract
+    - title: New
+      labels:
+        - enhancement
+    - title: Fixes
+      labels:
+        - bug
+    - title: Documentation
+      labels:
+        - documentation
+    - title: Other changes
+      labels:
+        - "*"

@@ -137,7 +137,7 @@ The three dashboards move to `dashboards/`, with a short README on importing the
 becomes their only source, and the JSON files are edited directly. The script that once generated the
 panels is not needed for this. It may stay on the owner's computer and is not published.
 
-Releases get version tags, starting with `v0.2.0`. The deployment names one version and uses both
+Releases get version tags, starting with `0.2.0`. The deployment names one version and uses both
 the image and the dashboards of that version, instead of `latest`, so the two always match.
 
 **Changes to the panels**

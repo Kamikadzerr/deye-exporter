@@ -19,9 +19,23 @@ Container build: `docker build -t deye-exporter:local .` (BuildKit, cross-compil
 
 ## CI and published images
 
-`.github/workflows/ci.yml` has two jobs. `test` runs `go vet` and `go test -race` on every pull request and push. `image` needs `test`, builds linux/amd64 + linux/arm64, and pushes to Docker Hub `kamikadzerr/deye-exporter` only on a push to `main` (`latest`, `sha-<short>`) or a `v*` tag (the tag name, `sha-<short>`). Pull requests build but never push. Docker Hub credentials are the repo's Actions secrets `DOCKERHUB_USERNAME` and `DOCKERHUB_TOKEN`; nothing else uses them.
+`.github/workflows/ci.yml` has four jobs. `test` runs `go vet` and `go test -race` on every pull request and push. `image` needs `test` and `binaries`, builds linux/amd64 + linux/arm64, and pushes to Docker Hub `kamikadzerr/deye-exporter` only on a push to `main` (`sha-<short>`) or a version tag `X.Y.Z` (the tag name, `sha-<short>`, and `latest` if the tag has no hyphen). Pull requests build but never push. `binaries` needs `test`, builds the release archives and verifies them on every pull request and push, and uploads them as the workflow artifact `binaries`. `release` runs only on a tag, needs `image` and `binaries`, and publishes that artifact as the GitHub release. Docker Hub credentials are the repo's Actions secrets `DOCKERHUB_USERNAME` and `DOCKERHUB_TOKEN`; nothing else uses them.
 
-A merge to `main` moves `latest` on a public image that the deployment pulls, so treat a merge as a release. The `VERSION` build arg is the tag name or `sha-<short>`, and surfaces in `deye_exporter_build_info`.
+Rules for releases:
+
+- `release` can write to the repository (`contents: write`), so it builds nothing: it publishes what `binaries` built and verified.
+- The scripts never replace or delete a release or an asset. A rerun for an existing release uploads only the missing files, and it fails if the release is a draft, because the owner publishes a draft by hand.
+- A version tag has no letter before it: `0.2.0`, not `v0.2.0`. The image tag and `deye_exporter_build_info` carry the same text.
+- A tag that starts CI (a digit or `v` first) must be a version on `main`. Otherwise `test` fails, before the image push. The tag filter includes `v*` so that a `v` tag starts a run and fails there. This holds only for a commit that has this workflow: a commit older than the merge runs the old one, where a `v` tag pushes the image and moves `latest`, and a tag without a letter starts no run.
+- The binaries follow `ARG GO_VERSION` in the Dockerfile. Change it there, and both the image and the binaries move.
+- The stamp is checked by searching the binary, because the linker ignores a misspelled `-X` symbol. `verify-release.sh` searches for the version and the commit, and `scripts/release_test.sh` for the build date.
+- `binaries` runs `scripts/release_test.sh` on the runner. `ubuntu-latest` is Ubuntu 26.04 today, and the base image of that release has uutils coreutils, not GNU coreutils. The Docker image for local runs is Debian with GNU coreutils. A script can pass in one and fail in the other, so the run on a pull request is the real check.
+- `binaries` lints the scripts on a branch and a pull request, not on a tag. A newer shellcheck on the runner must not block a tag whose commit was linted on its way to `main`.
+- A new target is one line in `scripts/release-targets.txt` and one name in the README. Without the name, `scripts/release_test.sh` fails, and `binaries` runs it.
+- `latest` follows the stable tag that was pushed last. The raw `latest` line is on only for a tag without a hyphen. `flavor: latest=false` stays, because the action otherwise adds `latest` for every pushed tag, pre-releases included. A tag for an older version, or a rerun of the `image` job of an older stable tag, moves `latest` back. Two stable tags pushed close together race for it, because each tag has its own run. `scripts/release_test.sh` fails if one of these lines changes.
+- `image` needs `binaries`, so no image is pushed unless the archives build and pass their checks.
+
+A stable tag moves `latest` on a public image that the deployment pulls, so treat a stable tag as a release. A merge to `main` pushes only `sha-<short>`. The `VERSION` build arg is the tag name or `sha-<short>`, and surfaces in `deye_exporter_build_info`.
 
 The Dockerfile cross-compiles on `$BUILDPLATFORM` and its final stage is `scratch` + `COPY`, so the multi-arch build needs no QEMU. Keep it that way: a `RUN` in the final stage would need emulation on the arm64 leg.
 

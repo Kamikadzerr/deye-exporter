@@ -4,7 +4,9 @@ on:
   pull_request:
   push:
     branches: [main]
-    tags: ["v*"]
+    # A version tag has no letter before it. `v*` stays in the filter, so that a tag
+    # in the old spelling fails in `test` with a message and does not pass in silence.
+    tags: ["[0-9]*", "v*"]
 
 permissions:
   contents: read
@@ -21,6 +23,19 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+        with:
+          # A tag build needs main's history for the check below. Keep the quotes:
+          # a bare 0 is false in an expression, so `tag && 0 || 1` is always 1.
+          fetch-depth: ${{ github.ref_type == 'tag' && '0' || '1' }}
+
+      - name: Check the release tag
+        if: github.ref_type == 'tag'
+        run: |
+          scripts/check-release-tag.sh exporter "$GITHUB_REF_NAME"
+          if ! git merge-base --is-ancestor HEAD origin/main; then
+            echo "tag $GITHUB_REF_NAME is not on main" >&2
+            exit 1
+          fi
 
       - uses: actions/setup-go@v7
         with:
@@ -33,7 +48,7 @@ jobs:
         run: go test -race ./...
 
   image:
-    needs: test
+    needs: [test, binaries]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -54,8 +69,13 @@ jobs:
         uses: docker/metadata-action@v6
         with:
           images: ${{ env.IMAGE }}
+          # Without this input the action adds `latest` for every pushed tag,
+          # pre-releases included.
+          flavor: latest=false
+          # `latest` follows the stable tag that was pushed last. A tag with a hyphen is a
+          # pre-release, and a push to main publishes only `sha-<short>`.
           tags: |
-            type=raw,value=latest,enable={{is_default_branch}}
+            type=raw,value=latest,enable=${{ github.ref_type == 'tag' && !contains(github.ref_name, '-') }}
             type=ref,event=tag
             type=sha,prefix=sha-,format=short
 
@@ -83,3 +103,66 @@ jobs:
             BUILD_DATE=${{ fromJSON(steps.meta.outputs.json).labels['org.opencontainers.image.created'] }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
+
+  binaries:
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      # The binaries use the Go version that builds the image, not the one in go.mod.
+      - name: Go version from the Dockerfile
+        id: go
+        run: echo "version=$(sed -n 's/^ARG GO_VERSION=//p' Dockerfile)" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version: ${{ steps.go.outputs.version }}
+
+      # A tag names a commit of main, which was linted on its way there. The runner's
+      # shellcheck changes with its image, and a new warning must not block a tag:
+      # a tag cannot be corrected, only followed by a new version.
+      - name: Lint the release scripts
+        if: github.ref_type != 'tag'
+        run: shellcheck scripts/*.sh
+
+      - name: Test the release scripts
+        run: scripts/release_test.sh
+
+      - name: Build and verify
+        run: |
+          if [ "$GITHUB_REF_TYPE" = "tag" ]; then
+            version=$GITHUB_REF_NAME
+          else
+            version=sha-${GITHUB_SHA::7}
+          fi
+          build_date=$(TZ=UTC git log -1 --date=format-local:%Y-%m-%dT%H:%M:%SZ --format=%cd)
+          scripts/build-release.sh "$version" "$GITHUB_SHA" "$build_date" dist
+          scripts/verify-release.sh "$version" "$GITHUB_SHA" dist
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: binaries
+          path: dist/
+          if-no-files-found: error
+
+  # This job can write to the repository and builds nothing: it publishes what
+  # `binaries` built and verified, and only after the image is pushed.
+  release:
+    if: github.ref_type == 'tag'
+    needs: [image, binaries]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: binaries
+          path: dist
+
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: scripts/publish-release.sh "$GITHUB_REF_NAME" dist
